@@ -50,6 +50,8 @@ const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
 await new Promise((r) => wss.once("listening", r));
 const port = wss.address().port;
 const titles = {};
+const switched = [];
+const feedback = [];
 const images = {};
 const states = {};
 const seenStates = {};
@@ -68,13 +70,16 @@ wss.on("connection", (ws) => {
       (seenStates[m.context] ??= new Set()).add(m.state);
     }
     if (m.event === "log") console.log("  plugin log:", m.message);
+    if (m.event === "getState") ws.send(JSON.stringify({ event: "state", state: { active: "p-main", profiles: [{ id: "p-main", name: "Main" }] } }));
+    if (m.event === "switchProfile") switched.push(m.profile);
+    if (m.event === "showFeedback") feedback.push(m);
   });
 });
 
 const plugin = spawn("node", [join(root, "plugin.js")], {
   cwd: root,
   stdio: ["ignore", "inherit", "inherit"],
-  env: { ...process.env, PATH: `${join(here, "bin")}:${process.env.PATH}`, FAKE_CLI_LOG: cliLog, FAKE_WPCTL_STATE: join(scratch, "volume"), KDC_GEOCODING_URL: `${weatherBase}/search`, KDC_FORECAST_URL: `${weatherBase}/forecast`, HUBDECK_PORT: String(port), HUBDECK_PLUGIN: "io.github.catjak.kdeconnect", HUBDECK_TOKEN: "secret" },
+  env: { ...process.env, PATH: `${join(here, "bin")}:${process.env.PATH}`, FAKE_CLI_LOG: cliLog, FAKE_LOGINCTL_LOG: join(scratch, "loginctl.log"), KDC_STATE_DIR: scratch, FAKE_WPCTL_STATE: join(scratch, "volume"), KDC_GEOCODING_URL: `${weatherBase}/search`, KDC_FORECAST_URL: `${weatherBase}/forecast`, HUBDECK_PORT: String(port), HUBDECK_PLUGIN: "io.github.catjak.kdeconnect", HUBDECK_TOKEN: "secret" },
 });
 await until(() => socket, "the plugin to register");
 
@@ -88,6 +93,9 @@ const keys = {
   "keys.6": ["sms", { to: "+15551234", message: "On my way" }],
   "keys.7": ["battery", { phone: "Nokia" }],
   dial: ["dial", { place: "Warsaw", clock: "24" }],
+  "keys.8": ["media", {}],
+  "knobs.1": ["media", { turn: "volume" }],
+  "keys.9": ["away", { delay: 1, profile: "Away" }],
   "h2/dial": ["dial", { face: "status", turn: "phonevolume", press: "playpause", apps: "messages", popup: 3 }],
 };
 const toHubDeck = (m) => socket.send(JSON.stringify(m));
@@ -262,6 +270,52 @@ try {
     await until(() => !images["h2/dial"].includes("new<"), "the badge to go");
     press("h2/dial");
     await called("PlayPause");
+  });
+  await step("media: nothing playing", () => title("keys.8", "Nothing\nplaying", "start"));
+  await step("media: shows the song, on while it plays", async () => {
+    phone("media 1 Midnight City|M83");
+    await title("keys.8", "Midnight City\nM83", "playing");
+    await until(() => states["keys.8"] === true, "the key to turn on");
+    phone("media 0 Midnight City|M83");
+    await until(() => states["keys.8"] === false, "the key to turn off when paused");
+  });
+  await step("media: a press plays or pauses on the phone", async () => {
+    press("keys.8");
+    await called("media PlayPause");
+  });
+  await step("media: turning a knob sets the phone's media volume", async () => {
+    const before = feedback.length;
+    turn("knobs.1", -2);
+    await called("phonevolume 50");
+    await until(() => feedback.length > before && feedback.at(-1).caption === "Phone volume" && feedback.at(-1).value === 0.5, "the volume ring");
+  });
+  await step("away mode: off until pressed", () => title("keys.9", "Away mode\noff", "start"));
+  await step("away mode: the phone leaving switches profile and locks the screen", async () => {
+    press("keys.9");
+    await title("keys.9", "Away mode\non", "turned on");
+    phone("reachable 0");
+    await title("keys.9", "Away", "phone gone a while");
+    await until(() => switched.includes("Away"), "the switch to the Away profile");
+    await until(() => { try { return readFileSync(join(scratch, "loginctl.log"), "utf8").includes("lock-session"); } catch { return false; } }, "the screen lock");
+    assert.ok(JSON.parse(readFileSync(join(scratch, "away.json"), "utf8")).gone, "remembered in away.json");
+  });
+  await step("away mode: the phone coming back switches back", async () => {
+    phone("reachable 1");
+    await title("keys.9", "Away mode\non", "back");
+    await until(() => switched.at(-1) === "p-main", "the switch back to the profile from before");
+  });
+  await step("away mode: a short dropout doesn't count", async () => {
+    const switches = switched.length;
+    phone("reachable 0");
+    await sleep(300);
+    phone("reachable 1");
+    await sleep(1500);
+    assert.equal(switched.length, switches);
+    assert.equal(titles["keys.9"], "Away mode\non");
+  });
+  await step("away mode: pressed again, it's off", async () => {
+    press("keys.9");
+    await title("keys.9", "Away mode\noff", "turned off");
   });
   await step("the phone going away shows offline", async () => {
     phone("reachable 0");

@@ -10,6 +10,8 @@ A [HubDeck](https://github.com/Przemotar/hubdeck) plugin that puts your phone on
 | **Incoming calls** | Flashes with the caller's name while the phone rings. A missed call stays on the key until you press it. |
 | **Send clipboard to phone** | Press to put what you copied on the computer onto the phone's clipboard. |
 | **Phone notifications** | Shows how many notifications the phone has and the newest one. Press to dismiss the newest. Set "Only from this app" to e.g. `Messages` for an unread-texts key. |
+| **Phone media** | Shows what plays on the phone and is on while it plays. Press to play/pause (or skip). On a knob or the dial, turning sets the phone's media volume or skips tracks. |
+| **Away mode** | Press to turn it on or off. While on, when the phone is out of reach for a while (30 seconds by default, so a Wi-Fi dropout doesn't count), HubDeck switches to a profile you name and locks the screen; when the phone is back, it switches back. It stays on across restarts and works while its key is on another page. |
 | **Send a text** | Sends a fixed SMS, like "On my way", to one number. Press once to arm it ("Press again to send"), again within 3 seconds to send. |
 
 Every action has a **Phone** setting: the phone's name as KDE Connect shows it, or blank for the
@@ -45,6 +47,7 @@ The dial holds exactly what the phone still has: a message cleared on the phone 
   **Phone notifications**), phone (for **Incoming calls**) and SMS (for **Send a text**).
 - Node 22 or later (`sudo dnf install nodejs` on Fedora).
 - `busctl`, part of systemd, which Fedora and most distributions already have.
+- For away mode's screen lock, `loginctl` (systemd), which KDE's screen locker answers.
 - For the dial's computer volume, `wpctl`, part of PipeWire (Fedora has it).
 - For the weather face, internet access: it comes from [Open-Meteo](https://open-meteo.com/),
   free and without an account. The city you set is sent to it; nothing else is.

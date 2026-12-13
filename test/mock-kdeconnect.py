@@ -6,7 +6,7 @@ Reads commands on stdin to fake phone events:
   battery <percent> <charging 0|1>   ring <name>   missed <name>   answered
   notify <id> <app> <title>          sticky <id> <app> <title> (can't be dismissed)
   unnotify <id>                      reachable <0|1>
-  signal <type> <strength>
+  signal <type> <strength>           media <playing 0|1> <title>|<artist>
 A title may carry the text after a "|": notify n1 Messages Mum|Dinner on Sunday?
 Also plays a computer media player (org.mpris.MediaPlayer2.mock) and the phone's media volume.
 Like the real daemon, "ring" sends callReceived("callReceived", ...) and "answered" closes the
@@ -194,6 +194,30 @@ class MprisRemote(ServiceInterface):
         state["phone_volume"] = v
         log("phonevolume", v)
 
+    @dbus_property(access=PropertyAccess.READ)
+    def player(self) -> "s":
+        return state["media"]["player"]
+
+    @dbus_property(access=PropertyAccess.READ)
+    def isPlaying(self) -> "b":
+        return state["media"]["playing"]
+
+    @dbus_property(access=PropertyAccess.READ, name="title")
+    def song_title(self) -> "s":
+        return state["media"]["title"]
+
+    @dbus_property(access=PropertyAccess.READ)
+    def artist(self) -> "s":
+        return state["media"]["artist"]
+
+    @method()
+    def sendAction(self, action: "s"):
+        log("media", action)
+
+    @signal()
+    def propertiesChanged(self):
+        pass
+
 
 class Player(ServiceInterface):
     """A media player on the computer."""
@@ -220,7 +244,7 @@ class Conversations(ServiceInterface):
         log("sms", text)
 
 
-state = {"reachable": True, "charge": 80, "charging": False, "notes": {}, "network": ["LTE", 3], "phone_volume": 50}
+state = {"reachable": True, "charge": 80, "charging": False, "notes": {}, "network": ["LTE", 3], "phone_volume": 50, "media": {"player": "", "playing": False, "title": "", "artist": ""}}
 bus = None
 ifaces = {}
 loop = None
@@ -255,7 +279,8 @@ async def main():
     bus.export(BASE, Conversations())
     ifaces["net"] = Connectivity()
     bus.export(f"{BASE}/connectivity_report", ifaces["net"])
-    bus.export(f"{BASE}/mprisremote", MprisRemote())
+    ifaces["media"] = MprisRemote()
+    bus.export(f"{BASE}/mprisremote", ifaces["media"])
     desktop = await MessageBus().connect()
     desktop.export("/org/freedesktop/Notifications", NotificationServer())
     desktop.export("/org/mpris/MediaPlayer2", Player())
@@ -286,6 +311,10 @@ async def main():
             case ["signal", kind, strength]:
                 state["network"] = [kind, int(strength)]
                 ifaces["net"].refreshed(kind, int(strength))
+            case ["media", playing, *words]:
+                title, _, artist = " ".join(words).partition("|")
+                state["media"] = {"player": "Spotify", "playing": playing == "1", "title": title, "artist": artist}
+                ifaces["media"].propertiesChanged()
             case ["reachable", r]:
                 state["reachable"] = r == "1"
                 ifaces["device"].reachableChanged(state["reachable"])

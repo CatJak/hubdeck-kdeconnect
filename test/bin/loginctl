@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stand-in for loginctl in the tests: records the command.
+echo "$*" >> "${FAKE_LOGINCTL_LOG:-/dev/null}"

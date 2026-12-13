@@ -1,7 +1,7 @@
 {
   "id": "io.github.catjak.kdeconnect",
   "name": "KDE Connect",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "command": "node plugin.js",
   "permissions": [
     "processes",
@@ -147,6 +147,124 @@
             [
               "no",
               "No, send on the first press"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "media",
+      "name": "Phone media",
+      "description": "What plays on the phone, with play/pause. On a knob or the dial, turning sets the phone's media volume or skips tracks.",
+      "icon": "music",
+      "inputs": [
+        "press",
+        "turn"
+      ],
+      "params": [
+        {
+          "key": "phone",
+          "label": "Phone (blank: the first connected one)",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "key": "press",
+          "label": "Pressing does",
+          "type": "select",
+          "default": "playpause",
+          "options": [
+            [
+              "playpause",
+              "Play / pause"
+            ],
+            [
+              "next",
+              "Next track"
+            ],
+            [
+              "previous",
+              "Previous track"
+            ]
+          ]
+        },
+        {
+          "key": "turn",
+          "label": "Turning does",
+          "type": "select",
+          "default": "volume",
+          "options": [
+            [
+              "volume",
+              "Phone media volume"
+            ],
+            [
+              "track",
+              "Next / previous track"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "away",
+      "name": "Away mode",
+      "description": "Press to turn it on or off. While on, when the phone goes out of reach for a while, HubDeck switches to a profile and can lock the screen; when it comes back, the profile switches back.",
+      "icon": "lock",
+      "inputs": [
+        "press"
+      ],
+      "params": [
+        {
+          "key": "phone",
+          "label": "Phone (blank: the first connected one)",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "key": "delay",
+          "label": "Wait before acting (seconds)",
+          "type": "number",
+          "default": 30,
+          "min": 5,
+          "max": 3600,
+          "help": "So a short Wi-Fi dropout doesn't count as leaving."
+        },
+        {
+          "key": "profile",
+          "label": "Switch to this profile (blank: don't switch)",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "key": "lock",
+          "label": "Lock the screen",
+          "type": "select",
+          "default": "yes",
+          "options": [
+            [
+              "yes",
+              "Yes"
+            ],
+            [
+              "no",
+              "No"
+            ]
+          ]
+        },
+        {
+          "key": "back",
+          "label": "When the phone is back",
+          "type": "select",
+          "default": "yes",
+          "options": [
+            [
+              "yes",
+              "Switch back to the profile from before"
+            ],
+            [
+              "no",
+              "Stay on that profile"
             ]
           ]
         }

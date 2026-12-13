@@ -52,7 +52,7 @@ const known = new Map();
 let daemonOwner = "";
 
 function phone(id) {
-  if (!known.has(id)) known.set(id, { battery: null, network: null, ringing: null, missed: [], notes: new Map() });
+  if (!known.has(id)) known.set(id, { battery: null, network: null, media: null, ringing: null, missed: [], notes: new Map() });
   return known.get(id);
 }
 
@@ -68,18 +68,21 @@ async function refreshPhones() {
   try {
     const [names] = await call(ROOT, "org.kde.kdeconnect.daemon", "deviceNames", "bb", true, true);
     phones = new Map(Object.entries(names ?? {}));
+    daemonUp = true;
     [daemonOwner] = await run("busctl", ["--user", "--json=short", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", "s", SERVICE]).then((o) => JSON.parse(o).data);
   } catch (e) {
     if (phones.size) log(`KDE Connect not reachable: ${e.message}`);
     phones = new Map();
     daemonOwner = "";
+    daemonUp = false;
   }
   await Promise.all([...phones.keys()].map(loadPhone));
+  awayCheck();
   renderAll();
 }
 
 async function loadPhone(id) {
-  await Promise.all([loadBattery(id), loadNotes(id), loadNetwork(id)]);
+  await Promise.all([loadBattery(id), loadNotes(id), loadNetwork(id), loadMedia(id)]);
 }
 
 async function loadNetwork(id) {
@@ -183,6 +186,8 @@ function onBusMessage(m) {
   if (!id) return;
   if (plugin === "battery" && m.member === "refreshed") {
     phone(id).battery = { charging: data[0], charge: data[1] };
+  } else if (plugin === "mprisremote" && m.member === "propertiesChanged") {
+    return void loadMedia(id).then(renderAll);
   } else if (plugin === "connectivity_report" && m.member === "refreshed") {
     phone(id).network = data[1] >= 0 ? { type: data[0], strength: data[1] } : null;
   } else if (plugin === "telephony" && m.member === "callReceived") {
@@ -268,6 +273,14 @@ function look(context, { action, settings }) {
       const what = settings?.app ? newest.title : `${newest.appName}: ${newest.title}`;
       return { title: `${notes.length}\n${short(what)}`, state: true };
     }
+    case "media": {
+      if (!p) return { title: "Phone\noffline", state: false };
+      const media = p.media;
+      if (!media) return { title: "Nothing\nplaying", state: false };
+      return { title: `${short(media.title || media.player, 16)}\n${short(media.artist || "", 16)}`.trim(), state: media.playing };
+    }
+    case "away":
+      return awayLook();
     case "sms":
       if (armed.has(context)) return { title: "Press again\nto send", state: true };
       return { title: null, state: false };
@@ -314,6 +327,7 @@ function notice(context, text, ms = 2000) {
 }
 
 async function press(context, { action, settings }) {
+  if (action === "away") return awayPress(context, settings);
   const id = resolve(settings);
   if (!id) return notice(context, settings?.phone ? `${short(settings.phone, 12)}\noffline` : "No phone\nconnected");
   try {
@@ -348,6 +362,8 @@ async function press(context, { action, settings }) {
       }
       case "sms":
         return sms(context, id, settings);
+      case "media":
+        return await mediaPress(context, id, settings);
     }
   } catch (e) {
     log(`${action}: ${e.message}`);
@@ -371,6 +387,134 @@ async function sms(context, id, settings) {
   armed.delete(context);
   await run("kdeconnect-cli", ["--device", id, "--send-sms", message, "--destination", to], 15_000);
   notice(context, "Text sent");
+}
+
+// ---------- phone media ----------
+
+async function loadMedia(id) {
+  try {
+    const p = await props(devicePath(id, "mprisremote"), `${IFACE}.mprisremote`, "player", "isPlaying", "title", "artist", "volume");
+    phone(id).media = p.player ? { player: p.player, playing: p.isPlaying, title: p.title, artist: p.artist, volume: p.volume } : null;
+  } catch {
+    phone(id).media = null; // the media plugin is off
+  }
+}
+
+async function mediaPress(context, id, settings) {
+  const action = { next: "Next", previous: "Previous" }[settings?.press] ?? "PlayPause";
+  await call(devicePath(id, "mprisremote"), `${IFACE}.mprisremote`, "sendAction", "s", action);
+  setTimeout(() => loadMedia(id).then(renderAll), 400); // in case the phone's answer is slow
+}
+
+async function mediaTurn(context, id, settings, ticks) {
+  if (settings?.turn === "track") {
+    await call(devicePath(id, "mprisremote"), `${IFACE}.mprisremote`, "sendAction", "s", ticks > 0 ? "Next" : "Previous");
+    return;
+  }
+  const path = devicePath(id, "mprisremote");
+  const iface = `${IFACE}.mprisremote`;
+  const { volume } = await props(path, iface, "volume");
+  const next = Math.min(100, Math.max(0, volume + ticks * 5));
+  await run("busctl", ["--user", "set-property", SERVICE, path, iface, "volume", "i", String(next)]);
+  if (phone(id).media) phone(id).media.volume = next;
+  send({ event: "showFeedback", value: next / 100, caption: "Phone volume" });
+}
+
+// ---------- away mode ----------
+//
+// While on, the phone leaving (out of reach, Wi-Fi off) for a while switches HubDeck to a profile
+// and can lock the screen; its return switches back. It is remembered in away.json, so it works
+// while its key is on another page or profile, and after a restart.
+
+const { readFileSync, writeFileSync } = require("node:fs");
+const AWAY_FILE = require("node:path").join(process.env.KDC_STATE_DIR || __dirname, "away.json");
+let away = { on: false, settings: {}, phoneId: null, gone: false, before: null };
+try {
+  away = { ...away, ...JSON.parse(readFileSync(AWAY_FILE, "utf8")) };
+} catch {
+  // first start
+}
+let awayTimer = null;
+/** True once KDE Connect has answered: its daemon being down is not the phone leaving. */
+let daemonUp = false;
+
+function saveAway() {
+  try {
+    writeFileSync(AWAY_FILE, JSON.stringify(away, null, 2));
+  } catch (e) {
+    logOnce(`cannot save away mode: ${e.message}`);
+  }
+}
+
+function awayLook() {
+  if (!away.on) return { title: "Away mode\noff", state: false };
+  if (away.gone) return { title: "Away", state: true };
+  return { title: `Away mode\non`, state: true };
+}
+
+function awayPress(context, settings) {
+  away.on = !away.on;
+  away.settings = settings ?? {};
+  if (away.on) {
+    away.phoneId = resolve(settings);
+    if (!away.phoneId) {
+      away.on = false;
+      return notice(context, "No phone\nconnected");
+    }
+  } else {
+    clearTimeout(awayTimer);
+    awayTimer = null;
+    away.gone = false;
+  }
+  saveAway();
+  renderAll();
+}
+
+/** Called whenever the connected phones change. */
+function awayCheck() {
+  if (!away.on || !daemonUp || !away.phoneId) return;
+  const here = phones.has(away.phoneId);
+  if (here) {
+    clearTimeout(awayTimer);
+    awayTimer = null;
+    if (away.gone) comeBack();
+  } else if (!away.gone && !awayTimer) {
+    const delay = Math.max(1, Number(away.settings?.delay ?? 30)) * 1000;
+    awayTimer = setTimeout(goAway, delay);
+  }
+}
+
+let stateWaiters = [];
+function hubdeckState() {
+  return new Promise((resolve) => {
+    stateWaiters.push(resolve);
+    send({ event: "getState" });
+    setTimeout(() => resolve(null), 2000);
+  });
+}
+
+async function goAway() {
+  awayTimer = null;
+  if (!away.on || phones.has(away.phoneId)) return;
+  away.gone = true;
+  const profile = String(away.settings?.profile ?? "").trim();
+  if (profile) {
+    away.before = (await hubdeckState())?.active ?? null;
+    send({ event: "switchProfile", profile });
+  }
+  saveAway();
+  renderAll();
+  log("away: the phone left");
+  if ((away.settings?.lock ?? "yes") === "yes") run("loginctl", ["lock-session"]).catch((e) => log(`away: cannot lock the screen: ${e.message}`));
+}
+
+function comeBack() {
+  away.gone = false;
+  if (String(away.settings?.profile ?? "").trim() && (away.settings?.back ?? "yes") === "yes" && away.before) send({ event: "switchProfile", profile: away.before });
+  away.before = null;
+  saveAway();
+  renderAll();
+  log("away: the phone is back");
 }
 
 // ---------- the Phone dial ----------
@@ -681,6 +825,10 @@ ws.onmessage = ({ data }) => {
   switch (m.event) {
     case "willAppear":
       controls.set(m.context, { action: m.action, settings: m.settings ?? {} });
+      if (m.action === "away" && away.on) {
+        away.settings = m.settings ?? {}; // its settings changed while on
+        saveAway();
+      }
       shown.delete(m.context);
       dialShown.delete(m.context);
       if (m.action === "dial") dials.delete(m.context); // settings changed: start from its face
@@ -702,7 +850,17 @@ ws.onmessage = ({ data }) => {
       const control = { action: m.action, settings: m.settings ?? {} };
       controls.set(m.context, control);
       if (m.action === "dial") dialTurn(m.context, control, m.ticks);
+      else if (m.action === "media") {
+        const id = resolve(control.settings);
+        if (!id) break;
+        mediaTurn(m.context, id, control.settings, m.ticks).catch((e) => log(`media: ${e.message}`));
+      }
       break;
+    }
+    case "state": {
+      const waiting = stateWaiters;
+      stateWaiters = [];
+      for (const resolve of waiting) resolve(m.state);
     }
     case "error":
       console.error(m.message);
