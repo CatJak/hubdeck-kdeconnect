@@ -36,8 +36,16 @@ const weatherAsked = { search: 0, lastForecast: "" };
 const weatherServer = createServer((req, res) => {
   if (req.url.startsWith("/search")) weatherAsked.search++;
   else weatherAsked.lastForecast = req.url;
+  const name = new URL(req.url, "http://x").searchParams.get("name");
+  const places = {
+    Warsaw: [{ name: "Warsaw", admin1: "Masovia", country: "Poland", country_code: "PL", latitude: 52.23, longitude: 21.01 }],
+    Springfield: [
+      { name: "Springfield", admin1: "Missouri", country: "United States", country_code: "US", latitude: 37.2, longitude: -93.3 },
+      { name: "Springfield", admin1: "Illinois", country: "United States", country_code: "US", latitude: 39.8, longitude: -89.64 },
+    ],
+  };
   const body = req.url.startsWith("/search")
-    ? { results: [{ name: "Warsaw", country: "Poland", latitude: 52.23, longitude: 21.01 }] }
+    ? { results: places[name] ?? [] }
     : { current: { temperature_2m: 21.4, weather_code: 2, is_day: 1 }, daily: { temperature_2m_max: [24.2], temperature_2m_min: [12.1] } };
   res.setHeader("content-type", "application/json");
   res.end(JSON.stringify(body));
@@ -212,6 +220,17 @@ try {
   await step("dial: a press goes to the next face, the weather", async () => {
     press("dial");
     await shows("dial", "weather", "21°", "Partly cloudy", "H 24°", "Warsaw, Poland");
+  });
+  await step("dial: a typed place can be narrowed by region or country", async () => {
+    keys["knobs.2"] = ["dial", { face: "weather", place: "Springfield, Illinois" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.2", settings: keys["knobs.2"][1] });
+    await shows("knobs.2", "the Illinois one", ">Springfield, Illinois<");
+    assert.match(weatherAsked.lastForecast, /latitude=39.8&longitude=-89.64/);
+  });
+  await step("dial: a place that isn't found says how to narrow it", async () => {
+    keys["knobs.3"] = ["dial", { face: "weather", place: "Springfield, France" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.3", settings: keys["knobs.3"][1] });
+    await shows("knobs.3", "a hint", ">No place called<", "Springfield, France", "adding the country");
   });
   await step("dial: a place picked with HubDeck's city search needs no lookup", async () => {
     const before = weatherAsked.search;

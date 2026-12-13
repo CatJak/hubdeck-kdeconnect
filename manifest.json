@@ -1,7 +1,7 @@
 {
   "id": "io.github.catjak.kdeconnect",
   "name": "KDE Connect",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "command": "node plugin.js",
   "permissions": [
     "processes",
@@ -377,7 +377,7 @@
           "label": "Weather: place",
           "type": "place",
           "default": "",
-          "help": "Search for a city; the weather comes from Open-Meteo (free, no account). On a HubDeck without the search, type the city's name."
+          "help": "Type a city. Add the region or country if it picks the wrong one, e.g. \"Springfield, Illinois\" or \"Paris, France\". The weather comes from Open-Meteo (free, no account)."
         },
         {
           "key": "units",

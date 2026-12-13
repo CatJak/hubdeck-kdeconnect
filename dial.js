@@ -112,16 +112,16 @@ const skyWord = (code) => (SKY_WORDS.find(([max]) => code <= max) ?? [0, ""])[1]
 function weather(w, { waiting = 0 } = {}) {
   if (!w || w.error || !w.current) {
     const why = !w ? "Loading…" : w.error ?? "No data";
-    return svg(badge(waiting) + text(C, 118, 22, FG, "Weather", 600) + paragraph(146, 16, MUTED, why, 2));
+    return svg(badge(waiting) + text(C, 96, 22, FG, "Weather", 600) + paragraph(126, 15, MUTED, why, 4, 20));
   }
   const { temperature, code, day, high, low, unit } = w.current;
+  // the place at the top, where the round screen is wide enough; the badge takes its spot
   return svg(
-    badge(waiting) +
-      sky(code, day, C, 76) +
-      text(C, 150, 46, FG, `${Math.round(temperature)}°`, 600) +
-      line(174, 17, FG, skyWord(code)) +
-      line(196, 15, MUTED, `H ${Math.round(high)}°  L ${Math.round(low)}°${unit === "F" ? "  °F" : ""}`) +
-      line(216, 13, MUTED, w.place ?? ""),
+    (waiting ? badge(waiting) : line(46, 13, MUTED, w.place ?? "")) +
+      sky(code, day, C, 86) +
+      text(C, 154, 46, FG, `${Math.round(temperature)}°`, 600) +
+      line(178, 17, FG, skyWord(code)) +
+      line(200, 15, MUTED, `H ${Math.round(high)}°  L ${Math.round(low)}°${unit === "F" ? "  °F" : ""}`),
   );
 }
 

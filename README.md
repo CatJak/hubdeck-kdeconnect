@@ -25,9 +25,9 @@ Put **Phone dial** on the dial. It draws the whole round screen:
 
 - **A face** while nothing is happening: the clock, the weather, or the phone's battery and
   signal. A badge shows how many messages are waiting.
-- **The weather's place** is picked with the same city search as HubDeck's own weather. That needs
-  a HubDeck that lets plugins use it (the `place` setting type); on an older one the field is a
-  plain text box, and typing the city's name works too.
+- **The weather's place**: type a city. If the face shows the wrong one, add the region or
+  country: `Springfield, Illinois`, `Paris, France`, `Paris, US`. The face shows which place it
+  found.
 - **Turning** does the job you pick: the computer's volume, the phone's media volume, switching
   faces, going through messages, or nothing.
 - **Pressing** does the job you pick (next face, play/pause, ring the phone), unless messages are

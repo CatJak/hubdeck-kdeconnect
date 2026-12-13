@@ -753,11 +753,11 @@ async function loadWeather(key, city, picked, units) {
     let place = old?.place ?? (picked ? city : undefined);
     let where = old?.where ?? picked;
     if (!where) {
-      const geo = await fetchJson(`${GEOCODING}?count=1&format=json&name=${encodeURIComponent(city)}`);
-      const hit = geo.results?.[0];
-      if (!hit) throw new Error(`No place called ${city}`);
+      const hit = await findPlace(city);
       where = { latitude: hit.latitude, longitude: hit.longitude };
-      place = [hit.name, hit.country].filter(Boolean).join(", ");
+      // short enough for the bottom of the round screen: the region only when it was typed
+      const byRegion = city.includes(",") && hit.admin1 && city.toLowerCase().includes(hit.admin1.toLowerCase().slice(0, 3));
+      place = [hit.name, byRegion ? hit.admin1 : hit.country].filter(Boolean).join(", ");
     }
     const unit = units === "imperial" ? "&temperature_unit=fahrenheit" : "";
     const f = await fetchJson(
@@ -775,9 +775,25 @@ async function loadWeather(key, city, picked, units) {
   } catch (e) {
     logOnce(`weather for ${city}: ${e.message}`);
     // keep showing the last weather if there was one
-    weathers.set(key, { ...old, error: old?.current ? undefined : "No weather right now", at: Date.now(), loading: false });
+    const why = e.message.startsWith("No place") ? `${e.message}. Try adding the country, e.g. "Paris, France"` : "No weather right now";
+    weathers.set(key, { ...old, error: old?.current ? undefined : why, at: Date.now(), loading: false });
   }
   renderAll();
+}
+
+/**
+ * A typed place: "Springfield" is the best-known Springfield; "Springfield, Illinois" or
+ * "Paris, US" narrows it by region, country or country code.
+ */
+async function findPlace(typed) {
+  const [name, ...rest] = typed.split(",").map((s) => s.trim()).filter(Boolean);
+  const geo = await fetchJson(`${GEOCODING}?count=10&format=json&name=${encodeURIComponent(name ?? "")}`);
+  const hits = geo.results ?? [];
+  const wanted = rest.map((s) => s.toLowerCase());
+  const matches = (h) => wanted.every((w) => [h.admin1, h.admin2, h.country, h.country_code].some((v) => String(v ?? "").toLowerCase().startsWith(w)));
+  const hit = hits.find(matches);
+  if (!hit) throw new Error(`No place called ${typed}`);
+  return hit;
 }
 
 async function fetchJson(url) {
