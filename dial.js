@@ -15,16 +15,19 @@ const metrics = require("./metrics.js");
 const SIZE = 240;
 const C = SIZE / 2;
 /**
- * The fonts the dial offers: HubDeck's own and the usual ones of a Linux desktop. Each is a list:
- * the first one the computer has is drawn, and HubDeck's own, which is always there, ends it.
+ * The fonts the dial offers: HubDeck's own and the ones a Linux desktop has from the start (Fedora
+ * and most others ship Noto and Liberation). Each is a list: the first one the computer has is
+ * drawn, and HubDeck's own, which is always there, ends it. After a Liberation font comes the
+ * font with the same letter widths that other systems have in its place.
  */
 const FAMILIES = {
   plex: "IBM Plex Sans",
-  noto: "Noto Sans, IBM Plex Sans",
-  dejavu: "DejaVu Sans, IBM Plex Sans",
-  liberation: "Liberation Sans, Arimo, IBM Plex Sans",
-  serif: "Noto Serif, DejaVu Serif, Liberation Serif, IBM Plex Sans",
-  mono: "DejaVu Sans Mono, Noto Sans Mono, Liberation Mono, IBM Plex Sans",
+  "noto-sans": "Noto Sans, IBM Plex Sans",
+  "liberation-sans": "Liberation Sans, Arimo, IBM Plex Sans",
+  "noto-serif": "Noto Serif, IBM Plex Sans",
+  "liberation-serif": "Liberation Serif, Tinos, IBM Plex Sans",
+  "noto-mono": "Noto Sans Mono, IBM Plex Sans",
+  "liberation-mono": "Liberation Mono, Cousine, IBM Plex Sans",
 };
 let font = "plex";
 
@@ -185,6 +188,8 @@ function skyKind(code) {
 }
 
 const deg = (v) => `${Math.round(v)}°`;
+// the line under the temperature: where it is, its smallest letters, its margin
+const [UNDER_Y, UNDER_MIN, UNDER_MARGIN] = [206, 11, 10];
 
 function dayName(date, i) {
   if (i === 0) return "Today";
@@ -194,6 +199,14 @@ function dayName(date, i) {
 }
 
 const f1 = (n) => n.toFixed(1);
+
+/** "Warsaw · Some sun" for under the temperature: a place too long for the line is cut, not the sky. */
+function placed(place, word) {
+  if (!place || !word) return place || word;
+  const max = room(UNDER_Y, UNDER_MIN, UNDER_MARGIN);
+  if (width(`${place} · ${word}`, UNDER_MIN) <= max) return `${place} · ${word}`;
+  return `${cut(place, UNDER_MIN, max - width(` · ${word}`, UNDER_MIN))} · ${word}`;
+}
 
 /**
  * The weather as a scene: the sky of the weather code, day or night, moving with t (seconds).
@@ -217,7 +230,7 @@ function scene(w, view = { hour: 0, mode: 0 }, t = 0.4, { waiting = 0 } = {}) {
   }
   let code = now.code;
   let temp = deg(now.temperature);
-  let under = [w.place, skyWord(now.code)].filter(Boolean).join(" · ");
+  let under = placed(w.place, skyWord(now.code));
   if (view.mode === 1 || view.mode === 2) {
     const day = days[view.mode - 1];
     if (day) [code, temp, under] = [day[3], deg(day[2]), `${dayName(day[0], view.mode - 1)} · ${deg(day[1])} / ${deg(day[2])}`];
@@ -287,7 +300,7 @@ function scene(w, view = { hour: 0, mode: 0 }, t = 0.4, { waiting = 0 } = {}) {
   }
   // a little higher than HubDeck's own, where the round screen is wider: room for a long place
   body += text(C, 184, 40, "#ffffff", temp);
-  body += line(206, 14, "#c7d3e6", under, { min: 11, margin: 10 });
+  body += line(UNDER_Y, 14, "#c7d3e6", under, { min: UNDER_MIN, margin: UNDER_MARGIN });
   return svg(body + badge(waiting), sky);
 }
 
@@ -364,7 +377,8 @@ function call(who, beat = 0) {
   // a handset
   body += `<path transform="translate(${C - 18} 44) scale(1.5)" d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" fill="none" stroke="${GOOD}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`;
   body += line(104, 14, GOOD, "Incoming call");
-  body += line(140, 30, FG, who, { min: 17, margin: 18 });
+  // a long name goes over two lines instead of being cut
+  body += width(clean(who), 20) <= room(140, 20, 18) ? line(140, 30, FG, who, { min: 20, margin: 18 }) : paragraph(who, 132, 20, FG, 2, 24, 18);
   body += line(196, 13, MUTED, "Press to hide");
   return svg(body, bgc);
 }

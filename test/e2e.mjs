@@ -9,9 +9,13 @@ import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
+const manifest = JSON.parse(readFileSync(join(root, "manifest.json"), "utf8"));
 const scratch = mkdtempSync(join(tmpdir(), "kdc-"));
 const cliLog = join(scratch, "cli.log");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -255,12 +259,24 @@ try {
   });
   await step("dial: drawn in HubDeck's own font, or the one picked", async () => {
     assert.match(images["dial"], /font-family="IBM Plex Sans"/);
-    keys["knobs.5"] = ["dial", { font: "dejavu" }];
+    keys["knobs.5"] = ["dial", { font: "liberation-serif" }];
     toHubDeck({ event: "willAppear", action: "dial", context: "knobs.5", settings: keys["knobs.5"][1] });
-    await shows("knobs.5", "the clock in DejaVu Sans", 'font-family="DejaVu Sans, IBM Plex Sans"');
+    await shows("knobs.5", "the clock in Liberation Serif", 'font-family="Liberation Serif, Tinos, IBM Plex Sans"');
     assert.ok(!images["knobs.5"].includes('font-family="IBM Plex Sans"'), "all of it in the font picked");
     turn("knobs.5", 1);
-    await shows("knobs.5", "the volume ring in it too", "Volume", 'font-family="DejaVu Sans, IBM Plex Sans"');
+    await shows("knobs.5", "the volume ring in it too", "Volume", 'font-family="Liberation Serif, Tinos, IBM Plex Sans"');
+    toHubDeck({ event: "willDisappear", action: "dial", context: "knobs.5" });
+  });
+  await step("dial: every font offered in the settings can be drawn and measured", async () => {
+    const draw = require(join(root, "dial.js"));
+    const { FONTS } = require(join(root, "metrics.js"));
+    const offered = manifest.actions.find((a) => a.id === "dial").params.find((p) => p.key === "font").options.map(([key]) => key);
+    assert.deepEqual(offered, Object.keys(draw.FAMILIES), "the settings offer exactly the fonts dial.js knows");
+    assert.deepEqual(Object.keys(FONTS), Object.keys(draw.FAMILIES), "and each has its letter widths");
+    for (const [key, families] of Object.entries(draw.FAMILIES)) assert.ok(families.endsWith("IBM Plex Sans"), `${key} falls back to HubDeck's own`);
+    keys["knobs.5"] = ["dial", { font: "a font that isn't offered" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.5", settings: keys["knobs.5"][1] });
+    await shows("knobs.5", "HubDeck's own for a font it doesn't know", 'font-family="IBM Plex Sans"');
     toHubDeck({ event: "willDisappear", action: "dial", context: "knobs.5" });
   });
   await step("dial: turning changes the computer's volume", async () => {

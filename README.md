@@ -44,9 +44,9 @@ Put **Phone dial** on the dial. It draws the whole round screen:
 - **A call** takes the screen with the caller's name while the phone rings. A press hides it
   (the phone goes on ringing); a missed call is shown for a moment.
 - **Only some apps**: list them, e.g. `Messages, WhatsApp, Discord`, and only those take the dial.
-- **Font**: HubDeck's own (IBM Plex Sans), or one a Linux desktop usually has: Noto Sans, DejaVu
-  Sans, Liberation Sans, Noto Serif or a monospace. One the computer doesn't have is drawn in
-  HubDeck's own.
+- **Font**: HubDeck's own (IBM Plex Sans), or one a Linux desktop has from the start: Noto Sans,
+  Liberation Sans, Noto Serif, Liberation Serif, Noto Sans Mono or Liberation Mono. One the
+  computer doesn't have is drawn in HubDeck's own.
 - **Motion**: the sky moves and the clock's ring counts seconds. Set it to still pictures if you
   prefer, or if it slows HubDeck down.
 

@@ -1,6 +1,6 @@
 # To test on the real deck
 
-Versions 0.4.0 and 0.4.1 have only run against the fakes (`npm test`, 58 checks). These need the real
+Versions 0.4.0 to 0.4.2 have only run against the fakes (`npm test`, 59 checks). These need the real
 HubDeck, dial and phone. Update first, then restart HubDeck:
 
 ```bash
@@ -14,13 +14,12 @@ io.github.catjak.kdeconnect:`); start HubDeck from a terminal to see them.
 
 1. **Look.** Go through the faces. The text should be in HubDeck's font, centred, and not cut by
    the round edge. If letters run off the edge or lines are cut far too early, say which screen.
-   Then set the dial's **Font** to each of the others. Expected: the dial's letters change, and
-   still fit. A font that stays the same as "HubDeck's own" is one this computer lacks, or one
-   HubDeck didn't pick up; this lists the ones you have:
-
-   ```bash
-   fc-list : family | grep -iE "noto sans|noto serif|dejavu|liberation" | sort -u
-   ```
+   Then set the dial's **Font** to each of the six others (Noto Sans, Liberation Sans, Noto
+   Serif, Liberation Serif, Noto Sans Mono, Liberation Mono; a default Fedora 44 has all six).
+   Expected: the dial's letters change each time, and still fit. Two things to report:
+   - a font that looks the same as "HubDeck's own": HubDeck didn't pick it up;
+   - Noto fonts looking thinner than the others: Fedora's Noto fonts are variable-weight files,
+     and HubDeck may draw them at their regular weight. The text still fits; say if it bothers.
 2. **Motion.** On the weather face the sky should move a few times a second, and the clock's ring
    should count seconds. Watch HubDeck's CPU while it does:
 
