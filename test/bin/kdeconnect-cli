@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in for kdeconnect-cli in the tests: records its arguments, one per line.
+printf '%s\n' "$@" > "${FAKE_CLI_LOG:-/dev/null}"
+echo "SMS sent"

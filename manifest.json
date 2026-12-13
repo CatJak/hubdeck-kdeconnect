@@ -1,0 +1,74 @@
+{
+  "id": "io.github.catjak.kdeconnect",
+  "name": "KDE Connect",
+  "version": "0.1.0",
+  "command": "node plugin.js",
+  "permissions": ["processes"],
+  "actions": [
+    {
+      "id": "ring",
+      "name": "Ring my phone",
+      "description": "Makes the phone ring so you can find it, even when it's on silent.",
+      "icon": "search",
+      "inputs": ["press"],
+      "params": [
+        { "key": "phone", "label": "Phone (blank: the first connected one)", "type": "text", "default": "" }
+      ]
+    },
+    {
+      "id": "battery",
+      "name": "Phone battery",
+      "description": "Shows the phone's charge. The key turns on when it runs low and isn't charging. Press to refresh.",
+      "icon": "zap",
+      "inputs": ["press"],
+      "params": [
+        { "key": "phone", "label": "Phone (blank: the first connected one)", "type": "text", "default": "" },
+        { "key": "low", "label": "Warn below (%)", "type": "number", "default": 20, "min": 0, "max": 100 }
+      ]
+    },
+    {
+      "id": "calls",
+      "name": "Incoming calls",
+      "description": "Flashes with the caller's name while the phone rings, then shows missed calls until you press it.",
+      "icon": "phone",
+      "inputs": ["press"],
+      "params": [
+        { "key": "phone", "label": "Phone (blank: the first connected one)", "type": "text", "default": "" }
+      ]
+    },
+    {
+      "id": "clipboard",
+      "name": "Send clipboard to phone",
+      "description": "Sends what you copied on this computer to the phone's clipboard.",
+      "icon": "clipboard-paste",
+      "inputs": ["press"],
+      "params": [
+        { "key": "phone", "label": "Phone (blank: the first connected one)", "type": "text", "default": "" }
+      ]
+    },
+    {
+      "id": "notifications",
+      "name": "Phone notifications",
+      "description": "Shows how many notifications the phone has and the newest one. Press to dismiss the newest. Fill in an app to show only that app's, e.g. Messages for unread texts.",
+      "icon": "bell",
+      "inputs": ["press"],
+      "params": [
+        { "key": "phone", "label": "Phone (blank: the first connected one)", "type": "text", "default": "" },
+        { "key": "app", "label": "Only from this app (blank: all)", "type": "text", "default": "" }
+      ]
+    },
+    {
+      "id": "sms",
+      "name": "Send a text",
+      "description": "Sends a fixed text message from the phone. Press once to arm it, again within 3 seconds to send.",
+      "icon": "send",
+      "inputs": ["press"],
+      "params": [
+        { "key": "phone", "label": "Phone (blank: the first connected one)", "type": "text", "default": "" },
+        { "key": "to", "label": "To (phone number)", "type": "text", "default": "" },
+        { "key": "message", "label": "Message", "type": "multiline", "default": "On my way" },
+        { "key": "confirm", "label": "Press twice to send", "type": "select", "default": "yes", "options": [["yes", "Yes"], ["no", "No, send on the first press"]] }
+      ]
+    }
+  ]
+}
