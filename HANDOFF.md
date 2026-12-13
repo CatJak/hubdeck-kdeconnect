@@ -2,7 +2,7 @@
 
 ## State
 
-Version 0.4.0, committed on `main`. `npm test`: 57 checks pass against the fakes.
+Version 0.4.1, committed on `main`. `npm test`: 58 checks pass against the fakes.
 
 0.4.0 redesigned the Phone dial:
 
@@ -15,6 +15,9 @@ Version 0.4.0, committed on `main`. `npm test`: 57 checks pass against the fakes
   already takes.
 - Text is fitted with the letter widths of IBM Plex Sans SemiBold (`metrics.js`), the font
   HubDeck draws a plugin's picture in.
+- 0.4.1: a **Font** setting on the dial (HubDeck's own, Noto Sans, DejaVu Sans, Liberation Sans,
+  Noto Serif, a monospace), each with its width table in `metrics.js`. HubDeck does not tell
+  plugins the font picked in its Settings > Screens, so the dial has its own setting.
 - A call and a missed call show on the dial; messages have their age, dots and a time-left ring.
 - Small fixes: notification updates are read at most a few times a second; control characters
   are left out of pictures; a quick text's number is checked and passed as `--send-sms=`,
@@ -22,8 +25,8 @@ Version 0.4.0, committed on `main`. `npm test`: 57 checks pass against the fakes
 
 ## Verified, and how
 
-- Against the fakes only: everything in 0.4.0.
-- Read in HubDeck's source (0.2.5), not run: the font of plugin pictures, the `openUrl` message,
+- Against the fakes only: everything in 0.4.0 and 0.4.1.
+- Read in HubDeck's source (0.2.5), not run: the font of plugin pictures (and that a picture naming a system font gets it), the `openUrl` message,
   the `place` param falling back to text.
 - On real hardware, by the owner, at 0.3.1: all keys except the incoming-calls key.
 - Not reached from the build machine: the real Open-Meteo.

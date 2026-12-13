@@ -2,18 +2,38 @@
 // call, the place picker, and a value ring while something is turned. Pure functions: data in,
 // an SVG data URI out.
 //
-// HubDeck draws a plugin's picture with its own font, IBM Plex Sans SemiBold; metrics.js has that
-// font's letter widths, so text is fitted to the round screen by measuring, not by guessing.
+// HubDeck draws a plugin's picture with its own font, IBM Plex Sans SemiBold, unless the picture
+// names another the computer has. metrics.js has the letter widths of the fonts the dial offers,
+// so text is fitted to the round screen by measuring, not by guessing.
 // The weather scene follows HubDeck's own (weather_dial_svg in its engine/render.rs): the same
 // skies, layout and words.
 
 "use strict";
 
-const { width } = require("./metrics.js");
+const metrics = require("./metrics.js");
 
 const SIZE = 240;
 const C = SIZE / 2;
-const FONT = "IBM Plex Sans";
+/**
+ * The fonts the dial offers: HubDeck's own and the usual ones of a Linux desktop. Each is a list:
+ * the first one the computer has is drawn, and HubDeck's own, which is always there, ends it.
+ */
+const FAMILIES = {
+  plex: "IBM Plex Sans",
+  noto: "Noto Sans, IBM Plex Sans",
+  dejavu: "DejaVu Sans, IBM Plex Sans",
+  liberation: "Liberation Sans, Arimo, IBM Plex Sans",
+  serif: "Noto Serif, DejaVu Serif, Liberation Serif, IBM Plex Sans",
+  mono: "DejaVu Sans Mono, Noto Sans Mono, Liberation Mono, IBM Plex Sans",
+};
+let font = "plex";
+
+/** Draw what follows in this font (a key of FAMILIES; HubDeck's own for anything else). */
+function use(key) {
+  font = Object.hasOwn(FAMILIES, key) ? key : "plex";
+}
+
+const width = (s, px) => metrics.width(s, px, font);
 const BG_TOP = "#1d1a2b";
 const BG_BOTTOM = "#0d0b13";
 const FG = "#f2f0f7";
@@ -54,7 +74,7 @@ function cut(s, px, max) {
 
 function text(x, y, px, color, s, { anchor = "middle", opacity } = {}) {
   const more = opacity === undefined ? "" : ` opacity="${opacity}"`;
-  return `<text x="${x}" y="${y}" font-family="${FONT}" font-weight="600" font-size="${px}" fill="${color}" text-anchor="${anchor}"${more}>${esc(s)}</text>`;
+  return `<text x="${x}" y="${y}" font-family="${FAMILIES[font]}" font-weight="600" font-size="${px}" fill="${color}" text-anchor="${anchor}"${more}>${esc(s)}</text>`;
 }
 
 /** One centred line: made smaller down to min to fit the screen at its height, then cut. */
@@ -265,8 +285,9 @@ function scene(w, view = { hour: 0, mode: 0 }, t = 0.4, { waiting = 0 } = {}) {
       body += `<rect width="${SIZE}" height="${SIZE}" fill="#ffffff" opacity="0.25"/><path d="M126 98 L112 126 L124 126 L114 152" fill="none" stroke="#ffe066" stroke-width="5" stroke-linejoin="round"/>`;
     }
   }
-  body += text(C, 190, 40, "#ffffff", temp);
-  body += line(212, 14, "#c7d3e6", under, { min: 11, margin: 15 });
+  // a little higher than HubDeck's own, where the round screen is wider: room for a long place
+  body += text(C, 184, 40, "#ffffff", temp);
+  body += line(206, 14, "#c7d3e6", under, { min: 11, margin: 10 });
   return svg(body + badge(waiting), sky);
 }
 
@@ -365,4 +386,4 @@ function notice(s, title = "") {
   return svg(paragraph(s, y, 19, FG, 3, 25, 22));
 }
 
-module.exports = { clock, scene, weatherNote, places, status, message, call, value, notice, skyWord, age, clean, cut, room };
+module.exports = { use, FAMILIES, clock, scene, weatherNote, places, status, message, call, value, notice, skyWord, age, clean, cut, room };

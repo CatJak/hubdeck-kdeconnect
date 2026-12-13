@@ -253,9 +253,19 @@ try {
     press("keys.2");
     await title("keys.2", null, "missed calls cleared");
   });
+  await step("dial: drawn in HubDeck's own font, or the one picked", async () => {
+    assert.match(images["dial"], /font-family="IBM Plex Sans"/);
+    keys["knobs.5"] = ["dial", { font: "dejavu" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.5", settings: keys["knobs.5"][1] });
+    await shows("knobs.5", "the clock in DejaVu Sans", 'font-family="DejaVu Sans, IBM Plex Sans"');
+    assert.ok(!images["knobs.5"].includes('font-family="IBM Plex Sans"'), "all of it in the font picked");
+    turn("knobs.5", 1);
+    await shows("knobs.5", "the volume ring in it too", "Volume", 'font-family="DejaVu Sans, IBM Plex Sans"');
+    toHubDeck({ event: "willDisappear", action: "dial", context: "knobs.5" });
+  });
   await step("dial: turning changes the computer's volume", async () => {
     turn("dial", 3);
-    await shows("dial", "volume ring", "Volume", ">46<");
+    await shows("dial", "volume ring", "Volume", ">48<");
   });
   await step("dial: a press goes to the next face, the weather as HubDeck draws its own", async () => {
     press("dial");

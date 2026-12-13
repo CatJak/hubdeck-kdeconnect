@@ -44,6 +44,9 @@ Put **Phone dial** on the dial. It draws the whole round screen:
 - **A call** takes the screen with the caller's name while the phone rings. A press hides it
   (the phone goes on ringing); a missed call is shown for a moment.
 - **Only some apps**: list them, e.g. `Messages, WhatsApp, Discord`, and only those take the dial.
+- **Font**: HubDeck's own (IBM Plex Sans), or one a Linux desktop usually has: Noto Sans, DejaVu
+  Sans, Liberation Sans, Noto Serif or a monospace. One the computer doesn't have is drawn in
+  HubDeck's own.
 - **Motion**: the sky moves and the clock's ring counts seconds. Set it to still pictures if you
   prefer, or if it slows HubDeck down.
 
@@ -88,7 +91,7 @@ The actions then appear under "What should it do?", in a group called **KDE Conn
 `plugin.js` talks to the KDE Connect daemon over the D-Bus session bus with `busctl`, listens for
 its signals (battery, calls, notifications, phones coming and going) with `busctl monitor`, and
 sends texts with `kdeconnect-cli`. `dial.js` draws the dial's screen as SVG, fitting text with the
-letter widths of HubDeck's font in `metrics.js`. HubDeck starts it and talks to it over a local
+letter widths of its fonts in `metrics.js`. HubDeck starts it and talks to it over a local
 WebSocket; see HubDeck's `docs/PLUGINS.md`. No packages are needed to run it. Away mode is
 remembered in `away.json` and the weather places picked in `places.json`, in the plugin's folder.
 

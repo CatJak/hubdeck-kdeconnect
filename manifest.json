@@ -1,7 +1,7 @@
 {
   "id": "io.github.catjak.kdeconnect",
   "name": "KDE Connect",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "command": "node plugin.js",
   "permissions": [
     "processes",
@@ -455,6 +455,39 @@
               "12-hour"
             ]
           ]
+        },
+        {
+          "key": "font",
+          "label": "Font",
+          "type": "select",
+          "default": "plex",
+          "options": [
+            [
+              "plex",
+              "HubDeck's own (IBM Plex Sans)"
+            ],
+            [
+              "noto",
+              "Noto Sans"
+            ],
+            [
+              "dejavu",
+              "DejaVu Sans"
+            ],
+            [
+              "liberation",
+              "Liberation Sans"
+            ],
+            [
+              "serif",
+              "Noto Serif"
+            ],
+            [
+              "mono",
+              "Monospace (DejaVu Sans Mono)"
+            ]
+          ],
+          "help": "A font this computer doesn't have is drawn in HubDeck's own."
         },
         {
           "key": "motion",

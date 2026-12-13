@@ -589,6 +589,7 @@ function dialPicture(context, { settings }) {
   const d = dialOf(context, settings);
   const now = Date.now();
   if (d.overlay && d.overlay.until > now) return d.overlay.uri;
+  draw.use(settings?.font);
   const id = resolve(settings);
   const p = id ? phone(id) : null;
   const ringing = dialCall(d, p);
@@ -660,6 +661,7 @@ function dialsOnNew(id, noteId) {
 function dialsOnMissed(id, who) {
   for (const [context, { settings }] of dialsOf(id)) {
     dialOf(context, settings);
+    draw.use(settings?.font);
     dialOverlay(context, draw.notice(who, "Missed call"), 5000);
   }
 }
@@ -668,6 +670,7 @@ const around = (i, n) => ((i % n) + n) % n;
 
 async function dialTurn(context, { settings }, ticks) {
   const d = dialOf(context, settings);
+  draw.use(settings?.font);
   const id = resolve(settings);
   const p = id ? phone(id) : null;
   const notes = dialNotes(p, settings);
@@ -744,6 +747,7 @@ function weatherPress(context, d, settings) {
 
 async function dialPress(context, { settings }) {
   const d = dialOf(context, settings);
+  draw.use(settings?.font);
   const id = resolve(settings);
   const p = id ? phone(id) : null;
   const notes = dialNotes(p, settings);
