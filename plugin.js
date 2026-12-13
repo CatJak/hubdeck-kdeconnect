@@ -97,7 +97,8 @@ async function loadNote(id, noteId) {
     const old = notes.get(noteId);
     notes.delete(noteId); // re-inserted last: the newest is last
     notes.set(noteId, { ...p, at: old?.at ?? Date.now() });
-  } catch {
+  } catch (e) {
+    logOnce(`notification ${noteId}: ${e.message}`);
     phone(id).notes.delete(noteId);
   }
 }
@@ -108,7 +109,8 @@ async function loadNotes(id) {
     const notes = phone(id).notes;
     for (const n of [...notes.keys()]) if (!ids.includes(n)) notes.delete(n);
     for (const n of ids) if (!notes.has(n)) await loadNote(id, n);
-  } catch {
+  } catch (e) {
+    logOnce(`notifications of ${phones.get(id) ?? id}: ${e.message}`);
     phone(id).notes.clear();
   }
 }
@@ -245,7 +247,7 @@ function look(context, { action, settings }) {
     case "notifications": {
       if (!p) return { title: "Phone\noffline", state: false };
       const notes = filtered(p, settings);
-      if (!notes.length) return { title: null, state: false };
+      if (!notes.length) return { title: settings?.app ? `No ${short(String(settings.app), 12)}\nnotifications` : "No\nnotifications", state: false };
       const [, newest] = notes.at(-1);
       const what = settings?.app ? newest.title : `${newest.appName}: ${newest.title}`;
       return { title: `${notes.length}\n${short(what)}`, state: true };
@@ -315,9 +317,14 @@ async function press(context, { action, settings }) {
         return renderAll();
       }
       case "notifications": {
+        await loadNotes(id); // what the phone has now, in case a change went unannounced
         const notes = filtered(phone(id), settings);
+        log(`notifications: ${phones.get(id)} has ${phone(id).notes.size}, ${notes.length} shown on ${context}`);
         const newest = notes.findLast(([, n]) => n.dismissable);
-        if (!newest) return;
+        if (!newest) {
+          renderAll();
+          return notice(context, notes.length ? "Can't dismiss\nthis one" : "Nothing to\ndismiss");
+        }
         await call(`${devicePath(id, "notifications")}/${newest[0]}`, `${IFACE}.notifications.notification`, "dismiss");
         phone(id).notes.delete(newest[0]);
         return renderAll();
@@ -361,6 +368,14 @@ function send(message) {
 
 function log(message) {
   send({ event: "log", message: `kdeconnect: ${message}` });
+}
+
+const logged = new Set();
+/** Logs a problem the first time it happens, not on every refresh. */
+function logOnce(message) {
+  if (logged.has(message)) return;
+  logged.add(message);
+  log(message);
 }
 
 ws.onopen = () => {

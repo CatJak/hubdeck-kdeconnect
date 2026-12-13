@@ -137,11 +137,21 @@ try {
     press("keys.4");
     await called("dismiss n2");
     await title("keys.4", "1\nWhatsApp: Hi there", "after dismissing");
-    await title("keys.5", null, "no Messages left");
+    await title("keys.5", "No messages\nnotifications", "no Messages left");
   });
   await step("a notification removed on the phone goes away", async () => {
     phone("unnotify n1");
-    await title("keys.4", null, "none left");
+    await title("keys.4", "No\nnotifications", "none left");
+  });
+  await step("pressing with nothing to dismiss says so", async () => {
+    press("keys.4");
+    await title("keys.4", "Nothing to\ndismiss", "pressed");
+  });
+  await step("a notification the phone won't let go of says so", async () => {
+    phone("sticky n3 Maps Navigating");
+    await title("keys.4", "1\nMaps: Navigating", "an ongoing note");
+    press("keys.4");
+    await title("keys.4", "Can't dismiss\nthis one", "pressed");
   });
   await step("a quick text needs a second press, then sends", async () => {
     press("keys.6");

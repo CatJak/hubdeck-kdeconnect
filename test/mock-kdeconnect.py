@@ -4,7 +4,8 @@
 Serves the parts of org.kde.kdeconnect the plugin uses, for one phone with id "phone1".
 Reads commands on stdin to fake phone events:
   battery <percent> <charging 0|1>   ring <name>   missed <name>   answered
-  notify <id> <app> <title>          unnotify <id> reachable <0|1>
+  notify <id> <app> <title>          sticky <id> <app> <title> (can't be dismissed)
+  unnotify <id>                      reachable <0|1>
 Like the real daemon, "ring" sends callReceived("callReceived", ...) and "answered" closes the
 call's desktop notification (a CloseNotification call), which is all the daemon does then.
 Logs each method the plugin calls to stdout as "CALL <member> <args>".
@@ -121,9 +122,9 @@ class Notifications(ServiceInterface):
 
 
 class Note(ServiceInterface):
-    def __init__(self, nid, app, title):
+    def __init__(self, nid, app, title, dismissable=True):
         super().__init__("org.kde.kdeconnect.device.notifications.notification")
-        self.nid, self._app, self._title = nid, app, title
+        self.nid, self._app, self._title, self._dismissable = nid, app, title, dismissable
 
     @dbus_property(access=PropertyAccess.READ)
     def appName(self) -> "s":
@@ -139,12 +140,13 @@ class Note(ServiceInterface):
 
     @dbus_property(access=PropertyAccess.READ)
     def dismissable(self) -> "b":
-        return True
+        return self._dismissable
 
     @method()
     def dismiss(self):
         log("dismiss", self.nid)
-        loop.call_soon(remove_note, self.nid)
+        if self._dismissable:  # like the real one: a no-op for notes the phone keeps
+            loop.call_soon(remove_note, self.nid)
 
 
 class NotificationServer(ServiceInterface):
@@ -219,8 +221,8 @@ async def main():
                 await bus.call(Message(destination="org.freedesktop.Notifications", path="/org/freedesktop/Notifications",
                                        interface="org.freedesktop.Notifications", member="CloseNotification",
                                        signature="u", body=[7]))
-            case ["notify", nid, app, title]:
-                note = Note(nid, app, title)
+            case ["notify" | "sticky" as kind, nid, app, title]:
+                note = Note(nid, app, title, dismissable=kind == "notify")
                 state["notes"][nid] = note
                 bus.export(f"{BASE}/notifications/{nid}", note)
                 ifaces["notes"].notificationPosted(nid)
