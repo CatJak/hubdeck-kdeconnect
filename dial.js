@@ -1,56 +1,98 @@
-// Drawing the round dial screen (240 x 240): the clock, weather and phone faces, a message, and a
-// value ring while something is turned. Pure functions: data in, an SVG data URI out.
+// Drawing the round dial screen (240 x 240): the clock, weather and phone faces, a message, a
+// call, the place picker, and a value ring while something is turned. Pure functions: data in,
+// an SVG data URI out.
+//
+// HubDeck draws a plugin's picture with its own font, IBM Plex Sans SemiBold; metrics.js has that
+// font's letter widths, so text is fitted to the round screen by measuring, not by guessing.
+// The weather scene follows HubDeck's own (weather_dial_svg in its engine/render.rs): the same
+// skies, layout and words.
 
 "use strict";
 
+const { width } = require("./metrics.js");
+
 const SIZE = 240;
 const C = SIZE / 2;
-const BG = "#14121a";
+const FONT = "IBM Plex Sans";
+const BG_TOP = "#1d1a2b";
+const BG_BOTTOM = "#0d0b13";
 const FG = "#f2f0f7";
 const MUTED = "#a8a4b5";
 const ACCENT = "#c4b5fd";
 const TRACK = "#3a3646";
+const GOOD = "#86efac";
+const BAD = "#f87171";
 
-const esc = (s) => String(s).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+// ---------- text ----------
 
-/** Width of the round screen at height y, less a margin. */
-const chord = (y, margin = 14) => Math.max(0, 2 * Math.sqrt(Math.max(0, C * C - (y - C) ** 2)) - 2 * margin);
-
-/** Roughly how many characters of size px fit in width w. */
-const fits = (w, px) => Math.max(1, Math.floor(w / (px * 0.56)));
-
-function cut(s, n) {
-  s = String(s ?? "").replace(/\s+/g, " ").trim();
-  return s.length > n ? s.slice(0, Math.max(1, n - 1)).trimEnd() + "…" : s;
+/** Text as XML can carry it: whole characters only, no control characters, single spaces. */
+function clean(s) {
+  return String(s ?? "")
+    .toWellFormed()
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f￾￿]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
-function text(x, y, px, color, s, weight = 400) {
-  return `<text x="${x}" y="${y}" font-size="${px}" font-weight="${weight}" fill="${color}" text-anchor="middle">${esc(s)}</text>`;
+const esc = (s) => clean(s).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+
+/** Width of the round screen for a line with its baseline at y, less a margin on each side. */
+function room(y, px, margin = 12) {
+  const half = (at) => Math.sqrt(Math.max(0, C * C - (at - C) ** 2));
+  // the narrower of the line's top and bottom edge
+  return Math.max(0, 2 * Math.min(half(y - px * 0.74), half(y + px * 0.22)) - 2 * margin);
 }
 
-/** A line cut to the screen's width at its height. */
-function line(y, px, color, s, weight = 400) {
-  return text(C, y, px, color, cut(s, fits(chord(y - px / 3), px)), weight);
+/** s cut with "…" to at most max wide at size px. */
+function cut(s, px, max) {
+  s = clean(s);
+  if (width(s, px) <= max) return s;
+  const letters = [...s];
+  while (letters.length > 1 && width(letters.join("").trimEnd() + "…", px) > max) letters.pop();
+  return letters.join("").trimEnd() + "…";
 }
 
-/** Text broken into at most `rows` lines from y down, each as wide as the screen allows there. */
-function paragraph(y, px, color, s, rows, step = px * 1.25) {
-  const words = String(s ?? "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
-  let out = "";
+function text(x, y, px, color, s, { anchor = "middle", opacity } = {}) {
+  const more = opacity === undefined ? "" : ` opacity="${opacity}"`;
+  return `<text x="${x}" y="${y}" font-family="${FONT}" font-weight="600" font-size="${px}" fill="${color}" text-anchor="${anchor}"${more}>${esc(s)}</text>`;
+}
+
+/** One centred line: made smaller down to min to fit the screen at its height, then cut. */
+function line(y, px, color, s, { min = px, margin = 12, max } = {}) {
+  s = clean(s);
+  if (!s) return "";
+  const wide = (size) => Math.min(max ?? Infinity, room(y, size, margin));
+  let size = px;
+  const w = width(s, px);
+  if (w > wide(px)) size = Math.max(min, Math.floor((px * wide(px)) / w));
+  return text(C, y, size, color, cut(s, size, wide(size)));
+}
+
+/** s broken into at most `rows` lines from y down, each as wide as the screen is there. */
+function wrap(s, y, px, rows, step = Math.round(px * 1.25), margin = 14) {
+  const words = clean(s).split(" ").filter(Boolean);
+  const out = [];
   for (let r = 0; r < rows && words.length; r++) {
     const ly = y + r * step;
-    const room = fits(chord(ly - px / 3), px);
+    const max = room(ly, px, margin);
     let row = "";
-    while (words.length && (row ? row.length + 1 + words[0].length : words[0].length) <= room) row += (row ? " " : "") + words.shift();
-    if (!row) row = words.shift(); // one word longer than the line: cut below
+    while (words.length && width(row ? `${row} ${words[0]}` : words[0], px) <= max) row += (row ? " " : "") + words.shift();
+    if (!row) row = words.shift(); // one word wider than the line: cut below
     if (r === rows - 1 && words.length) row += " " + words.splice(0).join(" ");
-    out += text(C, ly, px, color, cut(row, room));
+    out.push({ y: ly, text: cut(row, px, max) });
   }
   return out;
 }
 
-function svg(body) {
-  const doc = `<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}"><rect width="${SIZE}" height="${SIZE}" fill="${BG}"/>${body}</svg>`;
+function paragraph(s, y, px, color, rows, step, margin) {
+  return wrap(s, y, px, rows, step, margin).map((l) => text(C, l.y, px, color, l.text)).join("");
+}
+
+// ---------- shapes ----------
+
+function svg(body, background) {
+  const bg = background ?? `<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${BG_TOP}"/><stop offset="1" stop-color="${BG_BOTTOM}"/></linearGradient></defs><rect width="${SIZE}" height="${SIZE}" fill="url(#bg)"/>`;
+  const doc = `<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">${bg}${body}</svg>`;
   return "data:image/svg+xml;base64," + Buffer.from(doc).toString("base64");
 }
 
@@ -58,72 +100,194 @@ function svg(body) {
 function badge(count) {
   if (!count) return "";
   const label = `${count} new`;
-  const w = 22 + label.length * 8.5;
-  return `<rect x="${C - w / 2}" y="18" width="${w}" height="24" rx="12" fill="${ACCENT}"/>` + text(C, 35, 15, BG, label, 700);
+  const w = Math.round(width(label, 14)) + 22;
+  return `<rect x="${C - w / 2}" y="16" width="${w}" height="24" rx="12" fill="${ACCENT}"/>` + text(C, 33, 14, "#14121a", label);
 }
 
 /** A ring around the edge, filled to v (0..1). */
-function ring(v, color = ACCENT, r = 104, width = 10) {
+function ring(v, { color = ACCENT, r = 104, wide = 10, track = TRACK } = {}) {
   v = Math.min(1, Math.max(0, v));
-  let out = `<circle cx="${C}" cy="${C}" r="${r}" fill="none" stroke="${TRACK}" stroke-width="${width}"/>`;
-  if (v >= 0.999) return out + `<circle cx="${C}" cy="${C}" r="${r}" fill="none" stroke="${color}" stroke-width="${width}"/>`;
-  if (v > 0) {
+  let out = track ? `<circle cx="${C}" cy="${C}" r="${r}" fill="none" stroke="${track}" stroke-width="${wide}"/>` : "";
+  if (v >= 0.999) return out + `<circle cx="${C}" cy="${C}" r="${r}" fill="none" stroke="${color}" stroke-width="${wide}"/>`;
+  if (v > 0.001) {
     const a = (v * 360 - 90) * (Math.PI / 180);
     const [ex, ey] = [C + r * Math.cos(a), C + r * Math.sin(a)];
-    out += `<path d="M${C} ${C - r} A${r} ${r} 0 ${v > 0.5 ? 1 : 0} 1 ${ex.toFixed(2)} ${ey.toFixed(2)}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round"/>`;
+    out += `<path d="M${C} ${C - r} A${r} ${r} 0 ${v > 0.5 ? 1 : 0} 1 ${ex.toFixed(2)} ${ey.toFixed(2)}" fill="none" stroke="${color}" stroke-width="${wide}" stroke-linecap="round"/>`;
   }
   return out;
 }
 
-// ---------- faces ----------
+/** Which of `count` is shown: dots for a few, "8 of 23" for many. */
+function position(index, count, y) {
+  if (count < 2) return "";
+  if (count > 7) return `<g data-at="${index + 1}/${count}">${text(C, y + 4, 12, MUTED, `${index + 1} of ${count}`)}</g>`;
+  const x0 = C - ((count - 1) * 12) / 2;
+  const dots = [...Array(count)].map((_, i) => `<circle cx="${x0 + i * 12}" cy="${y}" r="${i === index ? 4 : 3}" fill="${i === index ? ACCENT : TRACK}"/>`).join("");
+  return `<g data-at="${index + 1}/${count}">${dots}</g>`;
+}
 
-function clock(now, { waiting = 0, hour12 } = {}) {
+// ---------- the clock ----------
+
+/** `seconds`: draw the minute passing as a thin ring (the picture then changes every second). */
+function clock(now, { waiting = 0, hour12, seconds = true } = {}) {
   const time = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12 });
   const date = now.toLocaleDateString([], { weekday: "long", day: "numeric", month: "short" });
-  return svg(badge(waiting) + text(C, 136, time.length > 5 ? 50 : 60, FG, time, 600) + line(172, 18, MUTED, date));
+  const edge = seconds ? ring(now.getSeconds() / 60, { r: 113, wide: 4, track: "#2a2735" }) : "";
+  return svg(edge + badge(waiting) + line(140, 66, FG, time, { min: 40, margin: 22 }) + line(174, 17, MUTED, date, { min: 13, margin: 24 }));
 }
 
-/** Simple weather pictures, about 56 px wide, centred on (x, y). */
-function sky(code, day, x, y) {
-  const sun = `<circle cx="${x}" cy="${y}" r="13" fill="#fcd34d"/>` + [...Array(8)].map((_, i) => {
-    const a = (i * Math.PI) / 4;
-    return `<line x1="${x + 18 * Math.cos(a)}" y1="${y + 18 * Math.sin(a)}" x2="${x + 25 * Math.cos(a)}" y2="${y + 25 * Math.sin(a)}" stroke="#fcd34d" stroke-width="3" stroke-linecap="round"/>`;
-  }).join("");
-  const moon = `<path d="M${x + 6} ${y - 18} a18 18 0 1 0 12 26 a14 14 0 1 1 -12 -26z" fill="#e5e7eb"/>`;
-  const cloud = (cx, cy, color = "#d1d5db") =>
-    `<g fill="${color}"><circle cx="${cx - 12}" cy="${cy + 2}" r="10"/><circle cx="${cx + 2}" cy="${cy - 6}" r="14"/><circle cx="${cx + 15}" cy="${cy + 3}" r="9"/><rect x="${cx - 22}" y="${cy + 2}" width="46" height="11" rx="5.5"/></g>`;
-  const under = (fn) => [-12, 0, 12].map(fn).join("");
-  if (code === 0) return day ? sun : moon;
-  if (code <= 2) return (day ? `<g transform="translate(-10 -8)">${sun}</g>` : `<g transform="translate(-10 -8)">${moon}</g>`) + cloud(x + 6, y + 6);
-  if (code === 3) return cloud(x, y);
-  if (code === 45 || code === 48) return [-10, 0, 10].map((d, i) => `<line x1="${x - 24 + i * 4}" y1="${y + d}" x2="${x + 24 - i * 4}" y2="${y + d}" stroke="#d1d5db" stroke-width="4" stroke-linecap="round"/>`).join("");
-  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return cloud(x, y - 8) + under((d) => `<circle cx="${x + d}" cy="${y + 18}" r="3" fill="#f9fafb"/>`);
-  if (code >= 95) return cloud(x, y - 8, "#9ca3af") + `<path d="M${x + 2} ${y + 4} l-8 13 h7 l-4 11 l12 -16 h-7 l4 -8z" fill="#fcd34d"/>`;
-  if (code >= 51) return cloud(x, y - 8, "#9ca3af") + under((d) => `<line x1="${x + d + 2}" y1="${y + 12}" x2="${x + d - 2}" y2="${y + 22}" stroke="#93c5fd" stroke-width="3" stroke-linecap="round"/>`);
-  return cloud(x, y);
+// ---------- the weather, as HubDeck draws its own ----------
+
+/** A short word for a WMO weather code: HubDeck's words. */
+function skyWord(code) {
+  if (code === 0) return "Clear";
+  if (code === 1) return "Fair";
+  if (code === 2) return "Some sun";
+  if (code === 3) return "Cloudy";
+  if (code === 45 || code === 48) return "Fog";
+  if (code >= 51 && code <= 57) return "Drizzle";
+  if ((code >= 61 && code <= 65) || (code >= 80 && code <= 82)) return "Rain";
+  if (code === 66 || code === 67) return "Ice rain";
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return "Snow";
+  if (code >= 95 && code <= 99) return "Storm";
+  return "";
 }
 
-const SKY_WORDS = [
-  [0, "Clear"], [1, "Mostly clear"], [2, "Partly cloudy"], [3, "Cloudy"], [48, "Fog"], [57, "Drizzle"],
-  [67, "Rain"], [77, "Snow"], [82, "Showers"], [86, "Snow showers"], [99, "Thunderstorm"],
-];
-const skyWord = (code) => (SKY_WORDS.find(([max]) => code <= max) ?? [0, ""])[1];
+function skyKind(code) {
+  if (code === 0 || code === 1) return "clear";
+  if (code === 2) return "part";
+  if (code === 3) return "cloud";
+  if (code === 45 || code === 48) return "fog";
+  if ((code >= 51 && code <= 57) || (code >= 61 && code <= 67) || (code >= 80 && code <= 82)) return "rain";
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return "snow";
+  if (code >= 95 && code <= 99) return "storm";
+  return "cloud";
+}
 
-function weather(w, { waiting = 0 } = {}) {
-  if (!w || w.error || !w.current) {
-    const why = !w ? "Loading…" : w.error ?? "No data";
-    return svg(badge(waiting) + text(C, 96, 22, FG, "Weather", 600) + paragraph(126, 15, MUTED, why, 4, 20));
+const deg = (v) => `${Math.round(v)}°`;
+
+function dayName(date, i) {
+  if (i === 0) return "Today";
+  if (i === 1) return "Tomorrow";
+  const d = new Date(`${date}T12:00:00`);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("en", { weekday: "short" });
+}
+
+const f1 = (n) => n.toFixed(1);
+
+/**
+ * The weather as a scene: the sky of the weather code, day or night, moving with t (seconds).
+ * w: { place, current: { temperature, code, day }, hours: [[hh:mm, temperature, code]],
+ * days: [[date, low, high, code]] }. view: { hour (0 = now), mode: 0 hours, 1 today, 2 tomorrow,
+ * 3 three days }.
+ */
+function scene(w, view = { hour: 0, mode: 0 }, t = 0.4, { waiting = 0 } = {}) {
+  const now = w.current;
+  const days = w.days ?? [];
+  const hours = w.hours ?? [];
+  // three days: a quiet list, no scene
+  if (view.mode === 3) {
+    let body = "";
+    days.slice(0, 3).forEach(([date, lo, hi, code], i) => {
+      const y = 78 + i * 44;
+      body += line(y, 19, "#ffffff", `${dayName(date, i)} ${deg(lo)} / ${deg(hi)}`, { min: 14 });
+      body += line(y + 17, 12, "#9fb3d1", skyWord(code));
+    });
+    return svg(body + badge(waiting), `<rect width="${SIZE}" height="${SIZE}" fill="#121a2a"/>`);
   }
-  const { temperature, code, day, high, low, unit } = w.current;
-  // the place at the top, where the round screen is wide enough; the badge takes its spot
-  return svg(
-    (waiting ? badge(waiting) : line(46, 13, MUTED, w.place ?? "")) +
-      sky(code, day, C, 86) +
-      text(C, 154, 46, FG, `${Math.round(temperature)}°`, 600) +
-      line(178, 17, FG, skyWord(code)) +
-      line(200, 15, MUTED, `H ${Math.round(high)}°  L ${Math.round(low)}°${unit === "F" ? "  °F" : ""}`),
-  );
+  let code = now.code;
+  let temp = deg(now.temperature);
+  let under = [w.place, skyWord(now.code)].filter(Boolean).join(" · ");
+  if (view.mode === 1 || view.mode === 2) {
+    const day = days[view.mode - 1];
+    if (day) [code, temp, under] = [day[3], deg(day[2]), `${dayName(day[0], view.mode - 1)} · ${deg(day[1])} / ${deg(day[2])}`];
+  } else if (view.hour > 0 && hours[view.hour]) {
+    const [hour, at, c] = hours[view.hour];
+    [code, temp, under] = [c, deg(at), [hour, skyWord(c)].filter(Boolean).join(" · ")];
+  }
+  const night = !now.day && view.mode === 0 && view.hour === 0;
+  const kind = skyKind(code);
+  const [top, bottom] = night
+    ? ["#0b1230", "#04060f"]
+    : kind === "clear" || kind === "part"
+      ? ["#2f6fb3", "#123056"]
+      : kind === "storm"
+        ? ["#2a2f45", "#0e1018"]
+        : kind === "snow"
+          ? ["#5a7192", "#26344a"]
+          : ["#1f3b63", "#0f1726"];
+  const sky = `<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${top}"/><stop offset="1" stop-color="${bottom}"/></linearGradient></defs><rect width="${SIZE}" height="${SIZE}" fill="url(#sky)"/>`;
+  let body = "";
+  if (night) {
+    for (let i = 0; i < 14; i++) {
+      const [x, y] = [40 + ((i * 53) % 160), 40 + ((i * 37) % 90)];
+      const o = 0.35 + 0.65 * (Math.sin(t * 1.7 + i * 1.3) * 0.5 + 0.5);
+      body += `<circle cx="${x}" cy="${y}" r="1.6" fill="#fff" opacity="${o.toFixed(2)}"/>`;
+    }
+  }
+  const sun = (x, y) => {
+    if (night) return `<circle cx="${x}" cy="${y}" r="22" fill="#e8ecff"/><circle cx="${x + 10}" cy="${y - 6}" r="20" fill="${top}"/>`;
+    let rays = `<g transform="rotate(${f1((t * 20) % 360)} ${x} ${y})" stroke="#ffd166" stroke-width="4" stroke-linecap="round">`;
+    for (let k = 0; k < 8; k++) {
+      const r = (k * Math.PI) / 4;
+      rays += `<line x1="${f1(x + 30 * Math.cos(r))}" y1="${f1(y + 30 * Math.sin(r))}" x2="${f1(x + 40 * Math.cos(r))}" y2="${f1(y + 40 * Math.sin(r))}"/>`;
+    }
+    return rays + `</g><circle cx="${x}" cy="${y}" r="22" fill="#ffc35a"/>`;
+  };
+  const cloud = (dx, y, tone) =>
+    `<g fill="${tone}" transform="translate(${f1(dx)} 0)"><ellipse cx="112" cy="${y}" rx="44" ry="24"/><ellipse cx="140" cy="${y - 8}" rx="30" ry="22"/><ellipse cx="90" cy="${y + 8}" rx="26" ry="16"/></g>`;
+  const drift = Math.sin(t * 0.6) * 8;
+  if (kind === "clear") body += sun(C, 84);
+  else if (kind === "part") body += sun(96, 74) + cloud(14 + drift, 96, "#dfe6f1");
+  else if (kind === "fog") {
+    for (let i = 0; i < 4; i++) {
+      const dx = Math.trunc(Math.sin(t * 0.5 + i) * 14);
+      body += `<rect x="${45 + dx}" y="${64 + i * 20}" width="150" height="8" rx="4" fill="#cfd8e6" opacity="0.5"/>`;
+    }
+  } else {
+    body += cloud(drift, 76, kind === "storm" ? "#8a93a8" : "#cfd8e6");
+    if (kind === "rain" || kind === "storm") {
+      // slower than HubDeck's own rain: the plugin sends a few pictures a second, not sixty
+      for (let i = 0; i < 10; i++) {
+        const x = 78 + ((i * 29) % 84);
+        const y = 100 + ((t * 45 + i * 23) % 30);
+        body += `<line x1="${x}" y1="${f1(y)}" x2="${x - 4}" y2="${f1(y + 11)}" stroke="#7fb3ff" stroke-width="3" stroke-linecap="round"/>`;
+      }
+    }
+    if (kind === "snow") {
+      for (let i = 0; i < 12; i++) {
+        const x = 74 + ((i * 31) % 92) + Math.sin(t * 1.3 + i) * 5;
+        const y = 102 + ((t * 14 + i * 19) % 36);
+        body += `<circle cx="${f1(x)}" cy="${f1(y)}" r="3" fill="#ffffff"/>`;
+      }
+    }
+    if (kind === "storm" && (t * 0.45) % 1 < 0.1) {
+      body += `<rect width="${SIZE}" height="${SIZE}" fill="#ffffff" opacity="0.25"/><path d="M126 98 L112 126 L124 126 L114 152" fill="none" stroke="#ffe066" stroke-width="5" stroke-linejoin="round"/>`;
+    }
+  }
+  body += text(C, 190, 40, "#ffffff", temp);
+  body += line(212, 14, "#c7d3e6", under, { min: 11, margin: 15 });
+  return svg(body + badge(waiting), sky);
 }
+
+/** The weather face when there is no weather to draw: `why` says what to do, or it is loading. */
+function weatherNote(why, { waiting = 0 } = {}) {
+  if (!why) return svg(badge(waiting) + text(C, 132, 44, FG, "…") + line(166, 17, MUTED, "Weather"));
+  return svg(badge(waiting) + line(92, 20, FG, "Weather") + paragraph(why, 120, 15, MUTED, 4, 20, 20));
+}
+
+/** Several places have the name typed: one of them, to turn through and pick with a press. */
+function places(typed, hit, index, count) {
+  let body = line(58, 14, ACCENT, "Which place?");
+  body += line(108, 30, FG, hit.name, { min: 18, margin: 16 });
+  body += line(134, 15, MUTED, hit.detail || typed, { min: 12, margin: 14 });
+  body += position(index, count, 160);
+  body += line(190, 13, MUTED, "Turn to look");
+  body += line(207, 13, MUTED, "Press to pick");
+  return svg(body);
+}
+
+// ---------- the phone ----------
 
 /** Signal bars 0..4. */
 function bars(strength, x, y) {
@@ -131,39 +295,74 @@ function bars(strength, x, y) {
 }
 
 function status(s, { waiting = 0 } = {}) {
-  if (!s?.connected) return svg(badge(waiting) + text(C, 118, 22, FG, s?.name || "Phone", 600) + text(C, 146, 17, MUTED, "Not connected"));
+  if (!s?.connected) return svg(badge(waiting) + line(118, 22, FG, s?.name || "Phone", { min: 15 }) + line(146, 16, MUTED, "Not connected"));
   const b = s.battery;
   const charge = b && b.charge >= 0 ? b.charge : null;
-  const color = charge === null ? TRACK : b.charging ? "#86efac" : charge <= (s.low ?? 20) ? "#f87171" : ACCENT;
-  let body = badge(waiting) + ring(charge === null ? 0 : charge / 100, color);
-  body += line(waiting ? 64 : 70, 15, MUTED, s.name);
-  body += text(C, 136, 48, FG, charge === null ? "?" : `${charge}%`, 600);
-  body += text(C, 160, 15, MUTED, charge === null ? "Battery unknown" : b.charging ? "Charging" : "Battery");
+  const color = charge === null ? TRACK : b.charging ? GOOD : charge <= (s.low ?? 20) ? BAD : ACCENT;
+  let body = ring(charge === null ? 0 : charge / 100, { color }) + badge(waiting);
+  body += line(waiting ? 66 : 72, 15, MUTED, s.name, { min: 12, margin: 34 });
+  body += text(C, 138, 50, FG, charge === null ? "?" : `${charge}%`);
+  body += text(C, 162, 15, charge !== null && b.charging ? GOOD : MUTED, charge === null ? "Battery unknown" : b.charging ? "Charging" : "Battery");
   if (s.network) {
-    const label = s.network.type || "Signal";
-    const w = label.length * 8 + 36;
-    body += text(C - w / 2 + label.length * 4, 188, 14, FG, label) + bars(s.network.strength ?? 0, C - w / 2 + label.length * 8 + 6, 189);
+    const label = cut(s.network.type || "Signal", 14, 70);
+    const lw = width(label, 14);
+    const x = C - (lw + 6 + 29) / 2;
+    body += text(x, 190, 14, FG, label, { anchor: "start" }) + bars(s.network.strength ?? 0, x + lw + 6, 191);
   }
   return svg(body);
 }
 
-function message(note, index, count) {
-  let body = line(48, 14, ACCENT, note.appName, 600);
-  body += line(78, 21, FG, note.title || note.appName, 700);
-  body += paragraph(108, 17, FG, note.text, 4, 22);
-  body += text(C, 214, 13, MUTED, count > 1 ? `${index + 1} of ${count}` : "");
+/** "now", "5 min", "2 h", "3 d" since `at`. */
+function age(at, now = Date.now()) {
+  if (!at) return "";
+  const min = Math.floor((now - at) / 60_000);
+  if (min < 1) return "now";
+  if (min < 60) return `${min} min`;
+  if (min < 60 * 24) return `${Math.floor(min / 60)} h`;
+  return `${Math.floor(min / (60 * 24))} d`;
+}
+
+/** A message. `left`: the share (0..1) of its time on the screen that is left, drawn as a ring. */
+function message(note, index, count, { left, now } = {}) {
+  let body = left === undefined ? "" : ring(left, { r: 115, wide: 4, track: "#2a2735" });
+  const rows = count > 1 ? 5 : 6;
+  // a short message sits in the middle, not at the top of an empty screen
+  const spare = rows - wrap(note.text, 103, 16, rows, 20, 14).length;
+  const down = Math.min(40, spare * 10);
+  body += line(46 + down, 14, ACCENT, [note.appName, age(note.at, now)].filter(Boolean).join(" · "), { min: 12, margin: 16 });
+  body += line(76 + down, 22, FG, clean(note.title) || clean(note.appName), { min: 17, margin: 14 });
+  body += paragraph(note.text, 103 + down, 16, "#dcd8e6", rows, 20, 14);
+  body += position(index, count, 214);
   return svg(body);
 }
 
-/** While something is turned: a ring with the value and what it is. */
-function value(v, caption) {
+/** The phone rings. `beat` (0 or 1) makes the ring pulse. */
+function call(who, beat = 0) {
+  const bgc = `<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#123524"/><stop offset="1" stop-color="#07130d"/></linearGradient></defs><rect width="${SIZE}" height="${SIZE}" fill="url(#bg)"/>`;
+  let body = `<circle cx="${C}" cy="${C}" r="${beat ? 112 : 106}" fill="none" stroke="${GOOD}" stroke-width="${beat ? 6 : 4}" opacity="${beat ? 1 : 0.55}"/>`;
+  // a handset
+  body += `<path transform="translate(${C - 18} 44) scale(1.5)" d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" fill="none" stroke="${GOOD}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`;
+  body += line(104, 14, GOOD, "Incoming call");
+  body += line(140, 30, FG, who, { min: 17, margin: 18 });
+  body += line(196, 13, MUTED, "Press to hide");
+  return svg(body, bgc);
+}
+
+/** While something is turned: a ring with the value and what it is. `muted`: a crossed speaker. */
+function value(v, caption, { muted = false } = {}) {
   const n = Math.round(Math.min(1, Math.max(0, v)) * 100);
-  return svg(ring(v, ACCENT, 104, 12) + text(C, 142, 56, FG, String(n), 600) + text(C, 172, 16, MUTED, caption));
+  const middle = muted
+    ? `<g transform="translate(${C - 30} ${C - 44}) scale(2.5)" fill="none" stroke="${FG}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M22 9l-6 6"/><path d="M16 9l6 6"/></g>`
+    : text(C, C + 22, 64, FG, String(n));
+  return svg(ring(muted ? 0 : v, { wide: 12 }) + middle + line(C + 62, 18, MUTED, caption, { min: 13, margin: 20 }));
 }
 
-/** A short message in the middle, e.g. "Not dismissable". */
-function notice(s) {
-  return svg(paragraph(112, 19, FG, s, 3, 24));
+/** A short message in the middle, e.g. "No messages"; `title` over it in bigger letters. */
+function notice(s, title = "") {
+  if (title) return svg(line(108, 17, MUTED, title) + line(142, 26, FG, s, { min: 16, margin: 16 }));
+  const rows = wrap(s, C - 18, 19, 3, 25, 22); // about where it will be, to count the lines
+  const y = C + 7 - ((rows.length - 1) * 25) / 2;
+  return svg(paragraph(s, y, 19, FG, 3, 25, 22));
 }
 
-module.exports = { clock, weather, status, message, value, notice, skyWord, cut, chord };
+module.exports = { clock, scene, weatherNote, places, status, message, call, value, notice, skyWord, age, clean, cut, room };

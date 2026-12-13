@@ -1,0 +1,64 @@
+# To test on the real deck
+
+Version 0.4.0 has only run against the fakes (`npm test`, 57 checks). These need the real
+HubDeck, dial and phone. Update first, then restart HubDeck:
+
+```bash
+git -C ~/.local/share/dev.hubdeck.app/plugins/kdeconnect pull
+```
+
+If something fails, HubDeck's log has the plugin's lines (they start with `plugin
+io.github.catjak.kdeconnect:`); start HubDeck from a terminal to see them.
+
+## The dial
+
+1. **Look.** Go through the faces. The text should be in HubDeck's font, centred, and not cut by
+   the round edge. If letters run off the edge or lines are cut far too early, say which screen.
+2. **Motion.** On the weather face the sky should move a few times a second, and the clock's ring
+   should count seconds. Watch HubDeck's CPU while it does:
+
+   ```bash
+   top -p "$(pgrep -d, -f hubdeck)"
+   ```
+
+   If the deck stutters or the CPU is high, set the dial's **Motion** to "Still pictures" and
+   compare.
+3. **City search.** In the dial's settings type `Springfield` as the city and show the weather
+   face. Expected: "Which place?" with a Springfield; turning shows others; a press picks one and
+   its weather appears. `places.json` in the plugin's folder then holds it:
+
+   ```bash
+   cat ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/places.json
+   ```
+
+   If the dial says it can't search, check Open-Meteo answers from your computer:
+
+   ```bash
+   curl "https://geocoding-api.open-meteo.com/v1/search?name=Springfield&count=10&language=en&format=json"
+   ```
+4. **Hours and days.** On the weather face turn the dial: the time and temperature of the next
+   hours, up to 23 ahead. Press: today, tomorrow, three days, then the next face.
+5. **Open the forecast.** Set "Weather face: a press" to "Opens the forecast" and press: a
+   meteoblue.com page for your place should open in the browser. This uses HubDeck's `openUrl`
+   message, which its code has but its `docs/PLUGINS.md` doesn't list; if nothing opens, HubDeck's
+   log should say `unknown event "openUrl"`.
+6. **A message.** Send yourself a text: it takes the dial, with a ring running down; turning goes
+   through messages; a press dismisses it on the phone too.
+7. **A call.** Call the phone: the dial shows "Incoming call" and the caller, pulsing. A press
+   hides it. Let one ring out: "Missed call" for a few seconds.
+
+## The keys
+
+8. **Send a text.** It now runs `kdeconnect-cli --device <id> --send-sms=<text>
+   --destination=<number>` (with `=`, so a text starting with `-` works). Send one and check it
+   arrives. To try it by hand (`kdeconnect-cli -a --id-only` prints the id):
+
+   ```bash
+   kdeconnect-cli --device "$(kdeconnect-cli -a --id-only | head -n1)" --send-sms="test" --destination="+15551234"
+   ```
+9. **Incoming calls key** (never checked on hardware): it should stop flashing when the call is
+   answered. To see what KDE Connect does at that moment, run this, then call and answer:
+
+   ```bash
+   busctl --user monitor org.kde.kdeconnect
+   ```

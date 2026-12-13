@@ -1,7 +1,7 @@
 {
   "id": "io.github.catjak.kdeconnect",
   "name": "KDE Connect",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "command": "node plugin.js",
   "permissions": [
     "processes",
@@ -273,7 +273,7 @@
     {
       "id": "dial",
       "name": "Phone dial",
-      "description": "For the dial. Shows a face (clock, weather or your phone) and turning does a job you pick. A new message from the phone takes the screen: turn to go through your messages, press to dismiss the one shown. While messages wait, a press shows them. The dial holds what the phone still has.",
+      "description": "For the dial. Shows a face: the clock, the weather or your phone. The weather works like HubDeck's own: a moving sky, turning goes through the next hours, a press shows today, tomorrow and three days. A new message from the phone takes the screen: turn to go through your messages, press to dismiss the one shown. A call takes the screen while the phone rings.",
       "icon": "circle-dot",
       "inputs": [
         "press",
@@ -308,7 +308,7 @@
         },
         {
           "key": "turn",
-          "label": "Turning does",
+          "label": "Turning does (clock and phone faces)",
           "type": "select",
           "default": "volume",
           "options": [
@@ -374,10 +374,10 @@
         },
         {
           "key": "place",
-          "label": "Weather: place",
+          "label": "Weather: city",
           "type": "place",
           "default": "",
-          "help": "Type a city. Add the region or country if it picks the wrong one, e.g. \"Springfield, Illinois\" or \"Paris, France\". The weather comes from Open-Meteo (free, no account)."
+          "help": "Type a city, then look at the dial's weather face: if several places have that name, turn the dial to see them and press to pick one. To pick again, change what you typed, e.g. add the country: \"Paris, France\". The weather comes from Open-Meteo (free, no account)."
         },
         {
           "key": "units",
@@ -394,6 +394,47 @@
               "°F"
             ]
           ]
+        },
+        {
+          "key": "weatherturn",
+          "label": "Weather face: turning",
+          "type": "select",
+          "default": "hours",
+          "options": [
+            [
+              "hours",
+              "Goes through the next hours"
+            ],
+            [
+              "same",
+              "Does the job picked above"
+            ]
+          ]
+        },
+        {
+          "key": "weatherpress",
+          "label": "Weather face: a press",
+          "type": "select",
+          "default": "view",
+          "options": [
+            [
+              "view",
+              "Today, tomorrow, three days"
+            ],
+            [
+              "forecast",
+              "Opens the forecast"
+            ],
+            [
+              "refresh",
+              "Refreshes the weather"
+            ],
+            [
+              "same",
+              "Does the job picked above"
+            ]
+          ],
+          "help": "With \"Today, tomorrow, three days\" and a press set to \"Next face\", the press after the three days goes on to the next face."
         },
         {
           "key": "clock",
@@ -414,6 +455,23 @@
               "12-hour"
             ]
           ]
+        },
+        {
+          "key": "motion",
+          "label": "Motion",
+          "type": "select",
+          "default": "yes",
+          "options": [
+            [
+              "yes",
+              "The sky moves, the clock's ring counts seconds"
+            ],
+            [
+              "no",
+              "Still pictures"
+            ]
+          ],
+          "help": "Still pictures are sent to HubDeck far less often."
         },
         {
           "key": "low",

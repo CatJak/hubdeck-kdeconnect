@@ -32,7 +32,18 @@ async function until(check, what, ms = 4000) {
 await until(() => mockOut.includes("READY"), "the mock daemon");
 
 // ---- a fake Open-Meteo ----
+// It is 14:15 there; the temperature of each hour is its number (16:00 is 16°), and tomorrow's
+// hours go on from 24.
 const weatherAsked = { search: 0, lastForecast: "" };
+const day = (d) => `2026-12-${13 + d}`;
+const hourly = [...Array(72)].map((_, i) => `${day(Math.floor(i / 24))}T${String(i % 24).padStart(2, "0")}:00`);
+const forecast = {
+  latitude: 52.23,
+  longitude: 21.01,
+  current: { time: "2026-12-13T14:15", temperature_2m: 21.4, weather_code: 2, is_day: 1 },
+  hourly: { time: hourly, temperature_2m: hourly.map((_, i) => i), weather_code: hourly.map((_, i) => (i === 16 ? 61 : 3)) },
+  daily: { time: [day(0), day(1), day(2)], temperature_2m_min: [12.1, 2.2, -3.6], temperature_2m_max: [24.2, 9.8, 1.4], weather_code: [2, 61, 71] },
+};
 const weatherServer = createServer((req, res) => {
   if (req.url.startsWith("/search")) weatherAsked.search++;
   else weatherAsked.lastForecast = req.url;
@@ -46,7 +57,7 @@ const weatherServer = createServer((req, res) => {
   };
   const body = req.url.startsWith("/search")
     ? { results: places[name] ?? [] }
-    : { current: { temperature_2m: 21.4, weather_code: 2, is_day: 1 }, daily: { temperature_2m_max: [24.2], temperature_2m_min: [12.1] } };
+    : forecast;
   res.setHeader("content-type", "application/json");
   res.end(JSON.stringify(body));
 });
@@ -60,6 +71,7 @@ const port = wss.address().port;
 const titles = {};
 const switched = [];
 const feedback = [];
+const opened = [];
 const images = {};
 const states = {};
 const seenStates = {};
@@ -81,6 +93,7 @@ wss.on("connection", (ws) => {
     if (m.event === "getState") ws.send(JSON.stringify({ event: "state", state: { active: "p-main", profiles: [{ id: "p-main", name: "Main" }] } }));
     if (m.event === "switchProfile") switched.push(m.profile);
     if (m.event === "showFeedback") feedback.push(m);
+    if (m.event === "openUrl") opened.push(m.url);
   });
 });
 
@@ -104,6 +117,7 @@ const keys = {
   "keys.8": ["media", {}],
   "knobs.1": ["media", { turn: "volume" }],
   "keys.9": ["away", { delay: 1, profile: "Away" }],
+  "keys.10": ["sms", { to: "--help", message: "Hi", confirm: "no" }],
   "h2/dial": ["dial", { face: "status", turn: "phonevolume", press: "playpause", apps: "messages", popup: 3 }],
 };
 const toHubDeck = (m) => socket.send(JSON.stringify(m));
@@ -198,7 +212,13 @@ try {
     assert.throws(() => readFileSync(cliLog), "nothing sent yet");
     press("keys.6");
     await title("keys.6", "Text sent", "sent");
-    assert.deepEqual(readFileSync(cliLog, "utf8").trim().split("\n"), ["--device", "phone1", "--send-sms", "On my way", "--destination", "+15551234"]);
+    assert.deepEqual(readFileSync(cliLog, "utf8").trim().split("\n"), ["--device", "phone1", "--send-sms=On my way", "--destination=+15551234"]);
+  });
+  await step("a quick text to something that isn't a number is not sent", async () => {
+    const before = readFileSync(cliLog, "utf8");
+    press("keys.10");
+    await title("keys.10", "Check the\nnumber", "refused");
+    assert.equal(readFileSync(cliLog, "utf8"), before, "kdeconnect-cli was not run");
   });
   await step("an armed quick text disarms after 3 seconds", async () => {
     await sleep(2100); // the "Text sent" notice
@@ -217,32 +237,109 @@ try {
     phone("signal 5G 4");
     await shows("h2/dial", "signal changed", "5G");
   });
-  await step("dial: a press goes to the next face, the weather", async () => {
+  await step("dial: a call takes the screen, and a press hides it", async () => {
+    phone("ring Mum");
+    await shows("dial", "the call", "Incoming call", ">Mum<");
     press("dial");
-    await shows("dial", "weather", "21°", "Partly cloudy", "H 24°", "Warsaw, Poland");
+    await shows("dial", "its face again", new Date().toLocaleDateString([], { weekday: "long" }));
+    phone("answered");
+    await title("keys.2", null, "answered");
   });
-  await step("dial: a typed place can be narrowed by region or country", async () => {
-    keys["knobs.2"] = ["dial", { face: "weather", place: "Springfield, Illinois" }];
-    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.2", settings: keys["knobs.2"][1] });
-    await shows("knobs.2", "the Illinois one", ">Springfield, Illinois<");
-    assert.match(weatherAsked.lastForecast, /latitude=39.8&longitude=-89.64/);
-  });
-  await step("dial: a place that isn't found says how to narrow it", async () => {
-    keys["knobs.3"] = ["dial", { face: "weather", place: "Springfield, France" }];
-    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.3", settings: keys["knobs.3"][1] });
-    await shows("knobs.3", "a hint", ">No place called<", "Springfield, France", "adding the country");
-  });
-  await step("dial: a place picked with HubDeck's city search needs no lookup", async () => {
-    const before = weatherAsked.search;
-    keys["knobs.0"] = ["dial", { face: "weather", place: "Kraków|50.0614|19.9366" }];
-    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.0", settings: keys["knobs.0"][1] });
-    await shows("knobs.0", "the picked place", "Kraków", "21°");
-    assert.equal(weatherAsked.search, before, "no geocoding for a picked place");
-    assert.match(weatherAsked.lastForecast, /latitude=50.0614&longitude=19.9366/);
+  await step("dial: a missed call says so", async () => {
+    phone("ring Bob");
+    await shows("dial", "the call", "Incoming call", ">Bob<");
+    phone("missed Bob");
+    await shows("dial", "missed", "Missed call", ">Bob<");
+    press("keys.2");
+    await title("keys.2", null, "missed calls cleared");
   });
   await step("dial: turning changes the computer's volume", async () => {
     turn("dial", 3);
     await shows("dial", "volume ring", "Volume", ">46<");
+  });
+  await step("dial: a press goes to the next face, the weather as HubDeck draws its own", async () => {
+    press("dial");
+    await shows("dial", "weather", ">21°<", "Warsaw · Some sun");
+    assert.match(weatherAsked.lastForecast, /hourly=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=3/);
+  });
+  await step("dial: the sky moves", async () => {
+    const before = images["dial"];
+    await until(() => images["dial"] !== before && images["dial"].includes("Warsaw · Some sun"), "another picture of the same weather", 1500);
+  });
+  await step("dial: on the weather, turning goes through the next hours", async () => {
+    turn("dial", 2);
+    await shows("dial", "two hours on", ">16°<", "16:00 · Rain");
+    turn("dial", -5);
+    await shows("dial", "back to now, no further", ">21°<", "Warsaw · Some sun");
+    turn("dial", 40);
+    await shows("dial", "the last hour it has", ">37°<", "13:00 · Cloudy");
+    turn("dial", -40);
+    await shows("dial", "now", "Warsaw · Some sun");
+  });
+  await step("dial: on the weather, a press shows today, tomorrow, three days, then the next face", async () => {
+    press("dial");
+    await shows("dial", "today", ">24°<", "Today · 12° / 24°");
+    press("dial");
+    await shows("dial", "tomorrow", ">10°<", "Tomorrow · 2° / 10°");
+    press("dial");
+    await shows("dial", "three days", "Today 12° / 24°", "Tomorrow 2° / 10°", "-4° / 1°", ">Snow<");
+    press("dial");
+    await shows("dial", "the phone face", "Pixel", "12%");
+    press("dial");
+    await shows("dial", "the clock", new Date().toLocaleDateString([], { weekday: "long" }));
+    press("dial");
+    await shows("dial", "the weather again, at now", ">21°<", "Warsaw · Some sun");
+  });
+  await step("dial: a typed place can be narrowed by region or country", async () => {
+    keys["knobs.2"] = ["dial", { face: "weather", place: "Springfield, Illinois", motion: "no" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.2", settings: keys["knobs.2"][1] });
+    await shows("knobs.2", "the Illinois one", "Springfield · Some sun");
+    assert.match(weatherAsked.lastForecast, /latitude=39.8000&longitude=-89.6400/);
+  });
+  await step("dial: with motion off the picture stays still", async () => {
+    const before = images["knobs.2"];
+    await sleep(700);
+    assert.equal(images["knobs.2"], before);
+  });
+  await step("dial: a place that isn't found says how to narrow it", async () => {
+    keys["knobs.3"] = ["dial", { face: "weather", place: "Springfield, France" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.3", settings: keys["knobs.3"][1] });
+    await shows("knobs.3", "a hint", ">Weather<", "No place called", "add the");
+  });
+  await step("dial: a name several places have is picked on the dial", async () => {
+    keys["knobs.4"] = ["dial", { face: "weather", place: "Springfield", weatherpress: "refresh" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.4", settings: keys["knobs.4"][1] });
+    await shows("knobs.4", "the first Springfield", "Which place?", ">Springfield<", "Missouri, United States", 'data-at="1/2"');
+    turn("knobs.4", 1);
+    await shows("knobs.4", "the second", "Illinois, United States", 'data-at="2/2"');
+    press("knobs.4");
+    await shows("knobs.4", "its weather", "Springfield · Some sun");
+    assert.match(weatherAsked.lastForecast, /latitude=39.8000&longitude=-89.6400/);
+    assert.deepEqual(JSON.parse(readFileSync(join(scratch, "places.json"), "utf8")).springfield, { name: "Springfield", latitude: 39.8, longitude: -89.64 });
+  });
+  await step("dial: the place picked is remembered, not asked again", async () => {
+    const before = weatherAsked.search;
+    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.4", settings: keys["knobs.4"][1] });
+    await shows("knobs.4", "its weather", "Springfield · Some sun");
+    await sleep(300);
+    assert.equal(weatherAsked.search, before, "no search for a place picked before");
+  });
+  await step("dial: a press can refresh the weather", async () => {
+    weatherAsked.lastForecast = "";
+    press("knobs.4");
+    await until(() => weatherAsked.lastForecast.includes("latitude=39.8000"), "the weather to be asked for again");
+  });
+  await step("dial: a place picked with HubDeck's city search needs no lookup", async () => {
+    const before = weatherAsked.search;
+    keys["knobs.0"] = ["dial", { face: "weather", place: "Kraków|50.0614|19.9366", weatherpress: "forecast", units: "imperial" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.0", settings: keys["knobs.0"][1] });
+    await shows("knobs.0", "the picked place", "Kraków · Some sun", ">21°<");
+    assert.equal(weatherAsked.search, before, "no geocoding for a picked place");
+    assert.match(weatherAsked.lastForecast, /latitude=50.0614&longitude=19.9366.*temperature_unit=fahrenheit/);
+  });
+  await step("dial: a press can open the forecast HubDeck's own weather opens", async () => {
+    press("knobs.0");
+    await until(() => opened.includes("https://www.meteoblue.com/en/weather/week/50.061N19.937E"), `the forecast to open; opened ${JSON.stringify(opened)}`);
   });
   await step("dial: a new message takes the screen", async () => {
     phone("notify m1 Messages Mum|Dinner on Sunday?");
@@ -251,13 +348,13 @@ try {
   });
   await step("dial: a message from an app a dial leaves out doesn't take that dial", async () => {
     phone("notify m2 WhatsApp Ola|See you at 8");
-    await shows("dial", "the second message", "Ola", "2 of 2");
+    await shows("dial", "the second message", "Ola", 'data-at="2/2"');
     await sleep(300);
     assert.ok(images["h2/dial"].includes("Mum"), "h2/dial still shows Mum");
   });
   await step("dial: turning goes through the messages", async () => {
     turn("dial", -1);
-    await shows("dial", "back to the first", "Mum", "1 of 2");
+    await shows("dial", "back to the first", "Mum", 'data-at="1/2"');
   });
   await step("dial: a press dismisses the message shown, on the phone too", async () => {
     press("dial");
@@ -266,7 +363,25 @@ try {
   });
   await step("dial: the phone clearing a message clears the dial", async () => {
     phone("unnotify m2");
-    await shows("dial", "back to its face", "Warsaw, Poland");
+    await shows("dial", "back to its face", "Warsaw · Some sun");
+  });
+  await step("dial: a notification updated many times at once is read once or twice, not every time", async () => {
+    phone("notify f1 Files Downloading|1%");
+    await shows("dial", "the download", "Downloading");
+    const reads = () => mockOut.split("CALL read f1").length - 1;
+    const before = reads();
+    phone("flood f1 40");
+    await sleep(800);
+    assert.ok(reads() - before >= 1 && reads() - before <= 3, `read ${reads() - before} times`);
+    phone("unnotify f1");
+    await shows("dial", "back to its face", "Warsaw · Some sun");
+  });
+  await step("dial: characters a picture can't carry are left out of a message", async () => {
+    phone("notify c1 Messages Eve|ding\u0007dong\u001b[31m");
+    await shows("dial", "the message", ">Eve<", "dingdong[31m");
+    assert.ok(!/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(images["dial"]), "no control characters in the picture");
+    phone("unnotify c1");
+    await shows("dial", "back to its face", "Warsaw · Some sun");
   });
   await step("dial: after the pop-up time it goes back to its face, with a badge", async () => {
     phone("notify m3 Messages Bob|Hi");

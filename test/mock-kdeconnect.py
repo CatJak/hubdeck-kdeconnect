@@ -6,12 +6,14 @@ Reads commands on stdin to fake phone events:
   battery <percent> <charging 0|1>   ring <name>   missed <name>   answered
   notify <id> <app> <title>          sticky <id> <app> <title> (can't be dismissed)
   unnotify <id>                      reachable <0|1>
+  flood <id> <times> (that notification is updated that many times at once)
   signal <type> <strength>           media <playing 0|1> <title>|<artist>
 A title may carry the text after a "|": notify n1 Messages Mum|Dinner on Sunday?
 Also plays a computer media player (org.mpris.MediaPlayer2.mock) and the phone's media volume.
 Like the real daemon, "ring" sends callReceived("callReceived", ...) and "answered" closes the
 call's desktop notification (a CloseNotification call), which is all the daemon does then.
-Logs each method the plugin calls to stdout as "CALL <member> <args>".
+Logs each method the plugin calls to stdout as "CALL <member> <args>", and each time a
+notification is read as "CALL read <id>".
 Needs: pip install dbus-next
 """
 import asyncio
@@ -123,6 +125,10 @@ class Notifications(ServiceInterface):
     def notificationRemoved(self, i) -> "s":
         return i
 
+    @signal()
+    def notificationUpdated(self, i) -> "s":
+        return i
+
 
 class Note(ServiceInterface):
     def __init__(self, nid, app, title, dismissable=True):
@@ -132,6 +138,7 @@ class Note(ServiceInterface):
 
     @dbus_property(access=PropertyAccess.READ)
     def appName(self) -> "s":
+        log("read", self.nid)
         return self._app
 
     @dbus_property(access=PropertyAccess.READ)
@@ -308,6 +315,9 @@ async def main():
                 ifaces["notes"].notificationPosted(nid)
             case ["unnotify", nid]:
                 remove_note(nid)
+            case ["flood", nid, times]:
+                for _ in range(int(times)):
+                    ifaces["notes"].notificationUpdated(nid)
             case ["signal", kind, strength]:
                 state["network"] = [kind, int(strength)]
                 ifaces["net"].refreshed(kind, int(strength))

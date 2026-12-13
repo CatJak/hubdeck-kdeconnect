@@ -7,7 +7,12 @@
 "use strict";
 
 const { execFile, spawn } = require("node:child_process");
+const { readFileSync, writeFileSync } = require("node:fs");
+const path = require("node:path");
 const draw = require("./dial.js");
+
+/** Where away mode and the picked weather places are remembered. */
+const STATE_DIR = process.env.KDC_STATE_DIR || __dirname;
 
 const SERVICE = "org.kde.kdeconnect";
 const ROOT = "/modules/kdeconnect";
@@ -103,17 +108,42 @@ async function loadBattery(id) {
   }
 }
 
-async function loadNote(id, noteId) {
+/** `fresh`: it arrived just now, so its age is known. */
+async function loadNote(id, noteId, fresh = false) {
   try {
     const p = await props(`${devicePath(id, "notifications")}/${noteId}`, `${IFACE}.notifications.notification`, "appName", "title", "text", "dismissable");
     const notes = phone(id).notes;
     const old = notes.get(noteId);
     notes.delete(noteId); // re-inserted last: the newest is last
-    notes.set(noteId, { ...p, at: old?.at ?? Date.now() });
+    notes.set(noteId, { ...p, at: old ? old.at : fresh ? Date.now() : null });
   } catch (e) {
     logOnce(`notification ${noteId}: ${e.message}`);
     phone(id).notes.delete(noteId);
   }
+}
+
+/** "id/noteId" -> { timer, posted }: notifications that changed and are read in a moment. */
+const noteReads = new Map();
+
+/**
+ * A notification was posted or updated. An app that updates one many times a second (a download's
+ * progress) is read once it pauses, or a few times a second at most, not once per update.
+ */
+function noteChanged(id, noteId, posted) {
+  const key = `${id}/${noteId}`;
+  const waiting = noteReads.get(key);
+  if (waiting) {
+    waiting.posted ||= posted;
+    return;
+  }
+  const read = { posted };
+  noteReads.set(key, read);
+  setTimeout(async () => {
+    noteReads.delete(key);
+    await loadNote(id, noteId, read.posted);
+    renderAll();
+    if (read.posted && phone(id).notes.has(noteId)) dialsOnNew(id, noteId);
+  }, 150);
 }
 
 async function loadNotes(id) {
@@ -199,15 +229,13 @@ function onBusMessage(m) {
     } else if (event === "missedCall") {
       phone(id).ringing = null;
       phone(id).missed.push(who);
+      dialsOnMissed(id, who);
     }
   } else if (plugin === "notifications" && !noteId) {
     const notes = phone(id).notes;
     if (m.member === "notificationPosted" || m.member === "notificationUpdated") {
-      const posted = m.member === "notificationPosted";
-      return void loadNote(id, data[0]).then(() => {
-        renderAll();
-        if (posted) dialsOnNew(id, data[0]);
-      });
+      if (typeof data[0] === "string") noteChanged(id, data[0], m.member === "notificationPosted");
+      return;
     }
     if (m.member === "notificationRemoved") notes.delete(data[0]);
     if (m.member === "allNotificationsRemoved") notes.clear();
@@ -375,6 +403,8 @@ async function sms(context, id, settings) {
   const to = String(settings?.to ?? "").trim();
   const message = String(settings?.message ?? "On my way").trim();
   if (!to || !message) return notice(context, "Set a number\nand text");
+  // a number, not something kdeconnect-cli could read as one of its options
+  if (!/^[+(\d][\d ()+.*#/-]*$/.test(to) || !/\d/.test(to)) return notice(context, "Check the\nnumber");
   if ((settings?.confirm ?? "yes") === "yes" && !armed.has(context)) {
     armed.set(context, Date.now());
     render(context);
@@ -385,7 +415,7 @@ async function sms(context, id, settings) {
     return;
   }
   armed.delete(context);
-  await run("kdeconnect-cli", ["--device", id, "--send-sms", message, "--destination", to], 15_000);
+  await run("kdeconnect-cli", ["--device", id, `--send-sms=${message}`, `--destination=${to}`], 15_000);
   notice(context, "Text sent");
 }
 
@@ -426,8 +456,7 @@ async function mediaTurn(context, id, settings, ticks) {
 // and can lock the screen; its return switches back. It is remembered in away.json, so it works
 // while its key is on another page or profile, and after a restart.
 
-const { readFileSync, writeFileSync } = require("node:fs");
-const AWAY_FILE = require("node:path").join(process.env.KDC_STATE_DIR || __dirname, "away.json");
+const AWAY_FILE = path.join(STATE_DIR, "away.json");
 let away = { on: false, settings: {}, phoneId: null, gone: false, before: null };
 try {
   away = { ...away, ...JSON.parse(readFileSync(AWAY_FILE, "utf8")) };
@@ -520,12 +549,16 @@ function comeBack() {
 // ---------- the Phone dial ----------
 //
 // Idle, the dial shows a face (clock, weather or the phone) and turning does a job (volume...).
-// A new message from the phone takes the screen: turning goes through the messages, a press
-// dismisses the one shown, and after a while untouched the face comes back. The dial holds
-// exactly the notifications the phone still has.
+// The weather face works like HubDeck's own weather: turning goes through the next hours, a press
+// shows today, tomorrow and three days. A new message from the phone takes the screen: turning
+// goes through the messages, a press dismisses the one shown, and after a while untouched the
+// face comes back. A call takes the screen while the phone rings. The dial holds exactly the
+// notifications the phone still has.
 
 const FACES = ["clock", "weather", "status"];
-/** context -> { face, mode: "idle" | "message", index, touched, overlay: { uri, until } } */
+/** How often the dial is looked at again: the weather's sky moves at this pace. */
+const DIAL_EVERY = 200;
+/** context -> { face, mode: "idle" | "message", index, touched, overlay: { uri, until }, view, pick, callHidden } */
 const dials = new Map();
 /** context -> the picture last sent */
 const dialShown = new Map();
@@ -533,7 +566,7 @@ const dialShown = new Map();
 function dialOf(context, settings) {
   if (!dials.has(context)) {
     const face = FACES.indexOf(settings?.face ?? "clock");
-    dials.set(context, { face: face < 0 ? 0 : face, mode: "idle", index: 0, touched: 0, overlay: null });
+    dials.set(context, { face: face < 0 ? 0 : face, mode: "idle", index: 0, touched: 0, overlay: null, view: { hour: 0, mode: 0 }, pick: 0, callHidden: 0 });
   }
   return dials.get(context);
 }
@@ -544,30 +577,49 @@ function dialNotes(p, settings) {
   return [...(p?.notes ?? [])].filter(([, n]) => !apps.length || apps.some((a) => String(n.appName).toLowerCase().includes(a)));
 }
 
-const popupMs = (settings) => Math.max(3, Number(settings?.popup ?? 10)) * 1000;
+const popupMs = (settings) => Math.max(3, Number(settings?.popup ?? 10) || 10) * 1000;
+const moves = (settings) => (settings?.motion ?? "yes") !== "no";
+
+/** The call this dial shows now, if its phone rings and it was not hidden with a press. */
+function dialCall(d, p) {
+  return p?.ringing && d.callHidden !== p.ringing.at ? p.ringing : null;
+}
 
 function dialPicture(context, { settings }) {
   const d = dialOf(context, settings);
-  if (d.overlay && d.overlay.until > Date.now()) return d.overlay.uri;
+  const now = Date.now();
+  if (d.overlay && d.overlay.until > now) return d.overlay.uri;
   const id = resolve(settings);
   const p = id ? phone(id) : null;
+  const ringing = dialCall(d, p);
+  if (ringing) return draw.call(ringing.who, blinkOn ? 1 : 0);
   const notes = dialNotes(p, settings);
-  if (d.mode === "message" && notes.length && Date.now() - d.touched < popupMs(settings)) {
+  const stays = popupMs(settings);
+  if (d.mode === "message" && notes.length && now - d.touched < stays) {
     d.index = Math.min(Math.max(0, d.index), notes.length - 1);
-    return draw.message(notes[d.index][1], d.index, notes.length);
+    // the ring of time left moves in half-second steps
+    const left = 1 - (Math.floor((now - d.touched) / 500) * 500) / stays;
+    return draw.message(notes[d.index][1], d.index, notes.length, { left, now });
   }
   d.mode = "idle";
   const waiting = notes.length;
   switch (FACES[d.face]) {
-    case "weather":
-      return draw.weather(weatherFor(settings), { waiting });
+    case "weather": {
+      const w = weatherFor(settings);
+      if (w.choose) {
+        d.pick = Math.min(d.pick, w.choose.length - 1);
+        return draw.places(w.typed, w.choose[d.pick], d.pick, w.choose.length);
+      }
+      if (!w.current) return draw.weatherNote(w.error, { waiting });
+      return draw.scene(w, d.view, moves(settings) ? (Math.round(now / DIAL_EVERY) * DIAL_EVERY) / 1000 % 3600 : 0.4, { waiting });
+    }
     case "status":
       return draw.status(
         { connected: !!p, name: id ? phones.get(id) : String(settings?.phone || "Phone"), battery: p?.battery, network: p?.network, low: Number(settings?.low ?? 20) },
         { waiting },
       );
     default:
-      return draw.clock(new Date(), { waiting, hour12: settings?.clock === "12" ? true : settings?.clock === "24" ? false : undefined });
+      return draw.clock(new Date(now), { waiting, seconds: moves(settings), hour12: settings?.clock === "12" ? true : settings?.clock === "24" ? false : undefined });
   }
 }
 
@@ -588,10 +640,14 @@ function dialOverlay(context, uri, ms = 1500) {
   renderDial(context);
 }
 
+/** The dials on screen that show this phone. */
+function* dialsOf(id) {
+  for (const [context, control] of controls) if (control.action === "dial" && resolve(control.settings) === id) yield [context, control];
+}
+
 /** A new notification arrived: dials that show its app switch to it. */
 function dialsOnNew(id, noteId) {
-  for (const [context, { action, settings }] of controls) {
-    if (action !== "dial" || resolve(settings) !== id) continue;
+  for (const [context, { settings }] of dialsOf(id)) {
     const notes = dialNotes(phone(id), settings);
     const at = notes.findIndex(([n]) => n === noteId);
     if (at < 0) continue;
@@ -600,14 +656,38 @@ function dialsOnNew(id, noteId) {
   }
 }
 
+/** A call was missed: its dials say so for a moment. */
+function dialsOnMissed(id, who) {
+  for (const [context, { settings }] of dialsOf(id)) {
+    dialOf(context, settings);
+    dialOverlay(context, draw.notice(who, "Missed call"), 5000);
+  }
+}
+
+const around = (i, n) => ((i % n) + n) % n;
+
 async function dialTurn(context, { settings }, ticks) {
   const d = dialOf(context, settings);
   const id = resolve(settings);
-  const notes = dialNotes(id ? phone(id) : null, settings);
-  if (d.mode === "message" && notes.length) {
-    d.index = (((d.index + Math.sign(ticks)) % notes.length) + notes.length) % notes.length;
+  const p = id ? phone(id) : null;
+  const notes = dialNotes(p, settings);
+  // while the phone rings, turning still does its job below: turning the music down, usually
+  if (d.mode === "message" && notes.length && !dialCall(d, p)) {
+    d.index = around(d.index + Math.sign(ticks), notes.length);
     d.touched = Date.now();
     return renderDial(context);
+  }
+  if (FACES[d.face] === "weather" && !dialCall(d, p)) {
+    const w = weatherFor(settings);
+    if (w.choose) {
+      d.pick = around(d.pick + Math.sign(ticks), w.choose.length);
+      return renderDial(context);
+    }
+    if ((settings?.weatherturn ?? "hours") === "hours") {
+      if (!w.current) return;
+      d.view = { mode: 0, hour: Math.min(Math.max(0, d.view.hour + ticks), Math.max(0, (w.hours?.length ?? 1) - 1)) };
+      return renderDial(context);
+    }
   }
   switch (settings?.turn ?? "volume") {
     case "volume":
@@ -615,7 +695,8 @@ async function dialTurn(context, { settings }, ticks) {
     case "phonevolume":
       return phoneVolume(context, id, ticks);
     case "face":
-      d.face = (((d.face + Math.sign(ticks)) % FACES.length) + FACES.length) % FACES.length;
+      d.face = around(d.face + Math.sign(ticks), FACES.length);
+      d.view = { hour: 0, mode: 0 };
       return renderDial(context);
     case "messages":
       if (!notes.length) return dialOverlay(context, draw.notice("No messages"));
@@ -624,11 +705,54 @@ async function dialTurn(context, { settings }, ticks) {
   }
 }
 
+function nextFace(context, d) {
+  d.face = (d.face + 1) % FACES.length;
+  d.view = { hour: 0, mode: 0 };
+  renderDial(context);
+}
+
+/** A press on the weather face. True when it was handled here. */
+function weatherPress(context, d, settings) {
+  const w = weatherFor(settings);
+  if (w.choose) {
+    pickPlace(w.typed, w.choose[Math.min(d.pick, w.choose.length - 1)]);
+    d.pick = 0;
+    renderAll();
+    return true;
+  }
+  switch (settings?.weatherpress ?? "view") {
+    case "view":
+      if (!w.current) return false;
+      // now, today, tomorrow, three days; then on to the next face when a press changes faces
+      if (d.view.mode === 3 && (settings?.press ?? "face") === "face") return false;
+      d.view = { hour: 0, mode: (d.view.mode + 1) % 4 };
+      renderDial(context);
+      return true;
+    case "forecast":
+      if (!w.where) return false;
+      // the page HubDeck's own weather opens
+      send({ event: "openUrl", url: `https://www.meteoblue.com/en/weather/week/${w.where.latitude.toFixed(3)}N${w.where.longitude.toFixed(3)}E` });
+      return true;
+    case "refresh":
+      weatherFor(settings, true);
+      d.view = { hour: 0, mode: 0 };
+      dialOverlay(context, draw.notice("Refreshing the weather…"), 900);
+      return true;
+  }
+  return false;
+}
+
 async function dialPress(context, { settings }) {
   const d = dialOf(context, settings);
   const id = resolve(settings);
-  const notes = dialNotes(id ? phone(id) : null, settings);
+  const p = id ? phone(id) : null;
+  const notes = dialNotes(p, settings);
   try {
+    const ringing = dialCall(d, p);
+    if (ringing) {
+      d.callHidden = ringing.at; // off this dial; the phone goes on ringing
+      return renderDial(context);
+    }
     if (d.mode === "message" && notes.length) {
       const [noteId, note] = notes[Math.min(d.index, notes.length - 1)];
       if (!note.dismissable) return dialOverlay(context, draw.notice("The phone keeps this one"));
@@ -638,17 +762,19 @@ async function dialPress(context, { settings }) {
       d.index = Math.max(0, d.index - 1);
       return renderAll();
     }
+    // a place to pick comes first: there is no weather to show until then
+    if (FACES[d.face] === "weather" && weatherFor(settings).choose) return void weatherPress(context, d, settings);
     // messages waiting: a press shows them, newest first
     if (notes.length) {
       Object.assign(d, { mode: "message", index: notes.length - 1, touched: Date.now() });
       return renderDial(context);
     }
+    if (FACES[d.face] === "weather" && weatherPress(context, d, settings)) return;
     switch (settings?.press ?? "face") {
       case "face":
-        d.face = (d.face + 1) % FACES.length;
-        return renderDial(context);
+        return nextFace(context, d);
       case "playpause":
-        return playPause(context);
+        return await playPause(context);
       case "ring":
         if (!id) return dialOverlay(context, draw.notice("No phone connected"));
         await call(devicePath(id, "findmyphone"), `${IFACE}.findmyphone`, "ring");
@@ -676,7 +802,8 @@ async function systemVolume(context, ticks) {
     }
     const out = await run("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"]);
     const v = Number(out.match(/([\d.]+)/)?.[1] ?? 0);
-    dialOverlay(context, draw.value(v, /MUTED/.test(out) ? "Muted" : "Volume"));
+    const muted = /MUTED/.test(out);
+    dialOverlay(context, draw.value(v, muted ? "Muted" : "Volume", { muted }));
   } catch (e) {
     logOnce(`volume: ${e.message}`);
     dialOverlay(context, draw.notice("Can't change the volume (wpctl)"));
@@ -717,83 +844,139 @@ async function playPause(context) {
   await run("busctl", ["--user", "call", chosen, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlayPause"]);
 }
 
-// ---------- weather, from Open-Meteo (free, no account) ----------
+// ---------- weather, from Open-Meteo (free, no account), as HubDeck's own weather gets it ----------
 
 const GEOCODING = process.env.KDC_GEOCODING_URL ?? "https://geocoding-api.open-meteo.com/v1/search";
 const FORECAST = process.env.KDC_FORECAST_URL ?? "https://api.open-meteo.com/v1/forecast";
-const WEATHER_EVERY = 15 * 60_000;
-/** "place|units" -> { place, where, current, error, at, loading } */
+const WEATHER_EVERY = 15 * 60_000; // Open-Meteo updates every 15 minutes
+const PLACES_FILE = path.join(STATE_DIR, "places.json");
+const PLACES_KEPT = 50;
+/** What was typed (lower case) -> { name, latitude, longitude }: the place found or picked for it. */
+let picks = {};
+try {
+  const saved = JSON.parse(readFileSync(PLACES_FILE, "utf8"));
+  for (const [typed, p] of Object.entries(saved)) if (isPlace(p)) picks[typed] = { name: String(p.name), latitude: p.latitude, longitude: p.longitude };
+} catch {
+  // none picked yet
+}
+/** What was typed (lower case) -> { hits, error, at, loading }: a search going on or waiting for a pick. */
+const searches = new Map();
+/** "lat,lon|units" -> { where, current, hours, days, error, at, loading } */
 const weathers = new Map();
 
+function isPlace(p) {
+  return !!p && Number.isFinite(p.latitude) && Number.isFinite(p.longitude) && Math.abs(p.latitude) <= 90 && Math.abs(p.longitude) <= 180;
+}
+
 /**
- * The dial's place: HubDeck's city search stores `Name|lat|lon`; a HubDeck without the search
- * gives the name typed (and dials set up before the search keep theirs in `city`).
+ * The dial's place. A HubDeck with the city search for plugins stores `Name|lat|lon`; otherwise it
+ * is the name typed (and dials set up before the search keep theirs in `city`).
  */
 function placeOf(settings) {
   const value = String(settings?.place || settings?.city || "").trim();
   const [name, lat, lon] = value.split("|");
   const at = { latitude: Number(lat), longitude: Number(lon) };
-  return lat !== undefined && Number.isFinite(at.latitude) && Number.isFinite(at.longitude) ? { name: name.trim(), where: at } : { name: value, where: null };
+  return lat !== undefined && lon !== undefined && lat.trim() && lon.trim() && isPlace(at) ? { name: name.trim(), where: at } : { name: value, where: null };
 }
 
-function weatherFor(settings) {
-  const { name, where } = placeOf(settings);
-  if (!name && !where) return { error: "Search for a city in the dial's settings" };
-  const units = settings?.units === "imperial" ? "imperial" : "metric";
-  const key = `${where ? `${where.latitude},${where.longitude}` : name.toLowerCase()}|${units}`;
-  const w = weathers.get(key);
-  if (!w?.loading && (!w || Date.now() - w.at > (w.error ? 60_000 : WEATHER_EVERY))) loadWeather(key, name, where, units);
-  return w?.current || w?.error ? w : null;
-}
-
-async function loadWeather(key, city, picked, units) {
-  const old = weathers.get(key);
-  weathers.set(key, { ...old, loading: true });
-  try {
-    let place = old?.place ?? (picked ? city : undefined);
-    let where = old?.where ?? picked;
-    if (!where) {
-      const hit = await findPlace(city);
-      where = { latitude: hit.latitude, longitude: hit.longitude };
-      // short enough for the bottom of the round screen: the region only when it was typed
-      const byRegion = city.includes(",") && hit.admin1 && city.toLowerCase().includes(hit.admin1.toLowerCase().slice(0, 3));
-      place = [hit.name, byRegion ? hit.admin1 : hit.country].filter(Boolean).join(", ");
+/**
+ * The weather face's weather: { place, where, current, hours, days } once there is some,
+ * { choose, typed } while several places have the name typed, { error } or {} (loading).
+ * `again`: get it from Open-Meteo now, a press asked for it.
+ */
+function weatherFor(settings, again = false) {
+  let { name: place, where } = placeOf(settings);
+  if (!place && !where) return { error: "Type a city in the dial's settings" };
+  if (!where) {
+    const typed = place.toLowerCase();
+    const pick = picks[typed];
+    if (pick) {
+      place = pick.name;
+      where = { latitude: pick.latitude, longitude: pick.longitude };
+    } else {
+      const s = searches.get(typed);
+      if (!s || (!s.loading && s.retry && Date.now() - s.at > 60_000)) search(typed, place);
+      if (s?.hits) return { choose: s.hits, typed: place };
+      return s?.error ? { error: s.error } : {};
     }
-    const unit = units === "imperial" ? "&temperature_unit=fahrenheit" : "";
-    const f = await fetchJson(
-      `${FORECAST}?latitude=${where.latitude}&longitude=${where.longitude}&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto${unit}`,
-    );
-    const current = {
-      temperature: f.current.temperature_2m,
-      code: f.current.weather_code,
-      day: !!f.current.is_day,
-      high: f.daily.temperature_2m_max[0],
-      low: f.daily.temperature_2m_min[0],
-      unit: units === "imperial" ? "F" : "C",
-    };
-    weathers.set(key, { place, where, current, at: Date.now() });
+  }
+  const units = settings?.units === "imperial" ? "imperial" : "metric";
+  const key = `${where.latitude},${where.longitude}|${units}`;
+  const w = weathers.get(key);
+  if (!w?.loading && (!w || again || Date.now() - w.at > (w.error ? 60_000 : WEATHER_EVERY))) loadWeather(key, where, units);
+  if (w?.current) return { ...w, place };
+  return w?.error ? { error: w.error, where } : { where };
+}
+
+/**
+ * Looks up a typed place: "Springfield" finds every Springfield, for the dial to pick from;
+ * "Springfield, Illinois" or "Paris, US" narrows them by region, country or country code.
+ */
+async function search(typed, text) {
+  searches.set(typed, { loading: true, at: Date.now() });
+  try {
+    const [name, ...rest] = text.split(",").map((s) => s.trim()).filter(Boolean);
+    const geo = await fetchJson(`${GEOCODING}?name=${encodeURIComponent(name ?? "")}&count=10&language=en&format=json`);
+    const wanted = rest.map((s) => s.toLowerCase());
+    const hits = (Array.isArray(geo.results) ? geo.results : [])
+      .filter((h) => isPlace(h) && typeof h.name === "string")
+      .filter((h) => wanted.every((w) => [h.admin1, h.admin2, h.country, h.country_code].some((v) => String(v ?? "").toLowerCase().startsWith(w))))
+      .map((h) => ({ name: h.name, detail: [h.admin1, h.country].filter((v) => typeof v === "string" && v).join(", "), latitude: h.latitude, longitude: h.longitude }));
+    if (!hits.length) searches.set(typed, { error: `No place called ${text}. Check the spelling, or add the country, e.g. "Paris, France"`, at: Date.now() });
+    else if (hits.length === 1) pickPlace(text, hits[0]);
+    else searches.set(typed, { hits, at: Date.now() });
   } catch (e) {
-    logOnce(`weather for ${city}: ${e.message}`);
-    // keep showing the last weather if there was one
-    const why = e.message.startsWith("No place") ? `${e.message}. Try adding the country, e.g. "Paris, France"` : "No weather right now";
-    weathers.set(key, { ...old, error: old?.current ? undefined : why, at: Date.now(), loading: false });
+    logOnce(`place search: ${e.message}`);
+    searches.set(typed, { error: "Can't search for the place right now", retry: true, at: Date.now() });
   }
   renderAll();
 }
 
-/**
- * A typed place: "Springfield" is the best-known Springfield; "Springfield, Illinois" or
- * "Paris, US" narrows it by region, country or country code.
- */
-async function findPlace(typed) {
-  const [name, ...rest] = typed.split(",").map((s) => s.trim()).filter(Boolean);
-  const geo = await fetchJson(`${GEOCODING}?count=10&format=json&name=${encodeURIComponent(name ?? "")}`);
-  const hits = geo.results ?? [];
-  const wanted = rest.map((s) => s.toLowerCase());
-  const matches = (h) => wanted.every((w) => [h.admin1, h.admin2, h.country, h.country_code].some((v) => String(v ?? "").toLowerCase().startsWith(w)));
-  const hit = hits.find(matches);
-  if (!hit) throw new Error(`No place called ${typed}`);
-  return hit;
+/** Remembers the place for what was typed, so it is asked once. */
+function pickPlace(text, hit) {
+  const typed = text.toLowerCase();
+  delete picks[typed];
+  picks[typed] = { name: hit.name, latitude: hit.latitude, longitude: hit.longitude };
+  for (const old of Object.keys(picks).slice(0, -PLACES_KEPT)) delete picks[old];
+  searches.delete(typed);
+  try {
+    writeFileSync(PLACES_FILE, JSON.stringify(picks, null, 2));
+  } catch (e) {
+    logOnce(`cannot save the place: ${e.message}`);
+  }
+}
+
+const numbers = (list) => (Array.isArray(list) ? list : []);
+
+async function loadWeather(key, where, units) {
+  const old = weathers.get(key);
+  weathers.set(key, { ...old, where, loading: true });
+  try {
+    const unit = units === "imperial" ? "&temperature_unit=fahrenheit" : "";
+    const f = await fetchJson(
+      `${FORECAST}?latitude=${where.latitude.toFixed(4)}&longitude=${where.longitude.toFixed(4)}&current=temperature_2m,weather_code,is_day&hourly=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=3&timezone=auto${unit}`,
+    );
+    const code = (v) => (Number.isInteger(v) ? v : -1);
+    if (!Number.isFinite(f.current?.temperature_2m)) throw new Error(typeof f.reason === "string" ? f.reason : "no weather in the answer");
+    const current = { temperature: f.current.temperature_2m, code: code(f.current.weather_code), day: f.current.is_day !== 0 };
+    // the hours from the current one on (the answer starts at midnight)
+    const now = String(f.current.time ?? "").slice(0, 13);
+    const times = numbers(f.hourly?.time).map(String);
+    const start = Math.max(0, times.findIndex((x) => x.slice(0, 13) >= now));
+    const hours = times
+      .map((x, i) => [x.slice(11, 16), f.hourly.temperature_2m?.[i], code(f.hourly.weather_code?.[i])])
+      .slice(start, start + 24)
+      .filter(([, t]) => Number.isFinite(t));
+    const days = numbers(f.daily?.time)
+      .map((d, i) => [String(d), f.daily.temperature_2m_min?.[i], f.daily.temperature_2m_max?.[i], code(f.daily.weather_code?.[i])])
+      .filter(([, lo, hi]) => Number.isFinite(lo) && Number.isFinite(hi));
+    weathers.set(key, { where, current, hours, days, at: Date.now() });
+  } catch (e) {
+    logOnce(`weather: ${e.message}`);
+    // keep showing the last weather if there was one
+    weathers.set(key, { ...old, where, error: old?.current ? undefined : "No weather right now", at: Date.now(), loading: false });
+  }
+  renderAll();
 }
 
 async function fetchJson(url) {
@@ -802,10 +985,10 @@ async function fetchJson(url) {
   return r.json();
 }
 
-// the clock, the pop-up running out, the volume ring fading
+// the clock, the sky moving, the pop-up running out, the volume ring fading
 setInterval(() => {
   for (const [context, { action }] of controls) if (action === "dial") renderDial(context);
-}, 1000);
+}, DIAL_EVERY);
 
 // ---------- HubDeck ----------
 
@@ -825,6 +1008,7 @@ const logged = new Set();
 /** Logs a problem the first time it happens, not on every refresh. */
 function logOnce(message) {
   if (logged.has(message)) return;
+  if (logged.size >= 200) logged.clear(); // not a list that grows for ever
   logged.add(message);
   log(message);
 }
@@ -837,8 +1021,13 @@ ws.onopen = () => {
 };
 
 ws.onmessage = ({ data }) => {
-  const m = JSON.parse(data);
-  switch (m.event) {
+  let m;
+  try {
+    m = JSON.parse(data);
+  } catch {
+    return; // not a message
+  }
+  switch (m?.event) {
     case "willAppear":
       controls.set(m.context, { action: m.action, settings: m.settings ?? {} });
       if (m.action === "away" && away.on) {
@@ -877,6 +1066,7 @@ ws.onmessage = ({ data }) => {
       const waiting = stateWaiters;
       stateWaiters = [];
       for (const resolve of waiting) resolve(m.state);
+      break;
     }
     case "error":
       console.error(m.message);
