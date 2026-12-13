@@ -7,11 +7,13 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
-const cliLog = join(mkdtempSync(join(tmpdir(), "kdc-")), "cli.log");
+const scratch = mkdtempSync(join(tmpdir(), "kdc-"));
+const cliLog = join(scratch, "cli.log");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---- the fake phone ----
@@ -29,11 +31,23 @@ async function until(check, what, ms = 4000) {
 }
 await until(() => mockOut.includes("READY"), "the mock daemon");
 
+// ---- a fake Open-Meteo ----
+const weatherServer = createServer((req, res) => {
+  const body = req.url.startsWith("/search")
+    ? { results: [{ name: "Warsaw", country: "Poland", latitude: 52.23, longitude: 21.01 }] }
+    : { current: { temperature_2m: 21.4, weather_code: 2, is_day: 1 }, daily: { temperature_2m_max: [24.2], temperature_2m_min: [12.1] } };
+  res.setHeader("content-type", "application/json");
+  res.end(JSON.stringify(body));
+});
+await new Promise((r) => weatherServer.listen(0, "127.0.0.1", r));
+const weatherBase = `http://127.0.0.1:${weatherServer.address().port}`;
+
 // ---- the fake HubDeck ----
 const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
 await new Promise((r) => wss.once("listening", r));
 const port = wss.address().port;
 const titles = {};
+const images = {};
 const states = {};
 const seenStates = {};
 let socket;
@@ -45,6 +59,7 @@ wss.on("connection", (ws) => {
       assert.equal(m.token, "secret");
     }
     if (m.event === "setTitle") titles[m.context] = m.title;
+    if (m.event === "setImage") images[m.context] = Buffer.from(m.image.split(",")[1], "base64").toString();
     if (m.event === "setState") {
       states[m.context] = m.state;
       (seenStates[m.context] ??= new Set()).add(m.state);
@@ -56,7 +71,7 @@ wss.on("connection", (ws) => {
 const plugin = spawn("node", [join(root, "plugin.js")], {
   cwd: root,
   stdio: ["ignore", "inherit", "inherit"],
-  env: { ...process.env, PATH: `${join(here, "bin")}:${process.env.PATH}`, FAKE_CLI_LOG: cliLog, HUBDECK_PORT: String(port), HUBDECK_PLUGIN: "io.github.catjak.kdeconnect", HUBDECK_TOKEN: "secret" },
+  env: { ...process.env, PATH: `${join(here, "bin")}:${process.env.PATH}`, FAKE_CLI_LOG: cliLog, FAKE_WPCTL_STATE: join(scratch, "volume"), KDC_GEOCODING_URL: `${weatherBase}/search`, KDC_FORECAST_URL: `${weatherBase}/forecast`, HUBDECK_PORT: String(port), HUBDECK_PLUGIN: "io.github.catjak.kdeconnect", HUBDECK_TOKEN: "secret" },
 });
 await until(() => socket, "the plugin to register");
 
@@ -69,9 +84,14 @@ const keys = {
   "keys.5": ["notifications", { app: "messages" }],
   "keys.6": ["sms", { to: "+15551234", message: "On my way" }],
   "keys.7": ["battery", { phone: "Nokia" }],
+  dial: ["dial", { city: "Warsaw", clock: "24" }],
+  "h2/dial": ["dial", { face: "status", turn: "phonevolume", press: "playpause", apps: "messages", popup: 3 }],
 };
 const toHubDeck = (m) => socket.send(JSON.stringify(m));
 for (const [context, [action, settings]] of Object.entries(keys)) toHubDeck({ event: "willAppear", action, context, settings });
+const turn = (context, ticks) => toHubDeck({ event: "dialRotate", action: keys[context][0], context, settings: keys[context][1], ticks });
+const shows = (context, what, ...words) =>
+  until(() => words.every((w) => images[context]?.includes(w)), `${context} to show ${words.join(", ")} (${what}); it shows ${JSON.stringify((images[context] ?? "").match(/>[^<]+</g)?.map((s) => s.slice(1, -1)))}`);
 const press = (context) => toHubDeck({ event: "keyDown", action: keys[context][0], context, settings: keys[context][1] });
 const title = (context, want, what) => until(() => titles[context] === want, `${context} to read ${JSON.stringify(want)} (${what}); it reads ${JSON.stringify(titles[context])}`);
 const called = (text) => until(() => mockOut.includes(`CALL ${text}`), `the daemon to get "${text}"`);
@@ -167,6 +187,71 @@ try {
     await title("keys.6", "Press again\nto send", "armed");
     await title("keys.6", null, "disarmed");
   });
+  await step("dial: the clock face, with no label over it", async () => {
+    phone("unnotify n3");
+    const weekday = new Date().toLocaleDateString([], { weekday: "long" });
+    await shows("dial", "start", weekday);
+    assert.equal(titles["dial"], "");
+  });
+  await step("dial: the phone face shows battery and signal", async () => {
+    await shows("h2/dial", "start", "Pixel", "12%", "LTE");
+    phone("signal 5G 4");
+    await shows("h2/dial", "signal changed", "5G");
+  });
+  await step("dial: a press goes to the next face, the weather", async () => {
+    press("dial");
+    await shows("dial", "weather", "21°", "Partly cloudy", "H 24°", "Warsaw, Poland");
+  });
+  await step("dial: turning changes the computer's volume", async () => {
+    turn("dial", 3);
+    await shows("dial", "volume ring", "Volume", ">46<");
+  });
+  await step("dial: a new message takes the screen", async () => {
+    phone("notify m1 Messages Mum|Dinner on Sunday?");
+    await shows("dial", "a message", "Messages", "Mum", "Dinner on Sunday?");
+    await shows("h2/dial", "a message from an app it shows", "Mum");
+  });
+  await step("dial: a message from an app a dial leaves out doesn't take that dial", async () => {
+    phone("notify m2 WhatsApp Ola|See you at 8");
+    await shows("dial", "the second message", "Ola", "2 of 2");
+    await sleep(300);
+    assert.ok(images["h2/dial"].includes("Mum"), "h2/dial still shows Mum");
+  });
+  await step("dial: turning goes through the messages", async () => {
+    turn("dial", -1);
+    await shows("dial", "back to the first", "Mum", "1 of 2");
+  });
+  await step("dial: a press dismisses the message shown, on the phone too", async () => {
+    press("dial");
+    await called("dismiss m1");
+    await shows("dial", "the one left", "Ola");
+  });
+  await step("dial: the phone clearing a message clears the dial", async () => {
+    phone("unnotify m2");
+    await shows("dial", "back to its face", "Warsaw, Poland");
+  });
+  await step("dial: after the pop-up time it goes back to its face, with a badge", async () => {
+    phone("notify m3 Messages Bob|Hi");
+    await shows("h2/dial", "the message", "Bob", "Hi");
+    await shows("h2/dial", "its face again", "5G", "1 new");
+  });
+  await step("dial: with messages waiting, a press shows them", async () => {
+    press("h2/dial");
+    await shows("h2/dial", "the waiting message", "Bob");
+  });
+  await step("dial: turning sets the phone's media volume", async () => {
+    await shows("h2/dial", "its face again", "5G");
+    turn("h2/dial", 2);
+    await called("phonevolume 60");
+    await shows("h2/dial", "volume ring", "Phone volume", ">60<");
+  });
+  await step("dial: with nothing waiting, a press plays or pauses the computer's player", async () => {
+    phone("unnotify m3");
+    await shows("h2/dial", "no badge", "5G");
+    await until(() => !images["h2/dial"].includes("new<"), "the badge to go");
+    press("h2/dial");
+    await called("PlayPause");
+  });
   await step("the phone going away shows offline", async () => {
     phone("reachable 0");
     await title("keys.1", "Phone\noffline", "disconnected");
@@ -189,5 +274,6 @@ try {
   plugin.kill();
   mock.kill();
   wss.close();
+  weatherServer.close();
   setTimeout(() => process.exit(), 200);
 }

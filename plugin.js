@@ -1,5 +1,5 @@
 // HubDeck plugin for KDE Connect: ring the phone, its battery, incoming calls, its clipboard,
-// its notifications and quick texts, on deck keys.
+// its notifications and quick texts, on deck keys; and the Phone dial (see below).
 //
 // Talks to the KDE Connect daemon (kdeconnectd) over the D-Bus session bus with `busctl`, and sends
 // texts with `kdeconnect-cli`. Needs Node 22 or later; no packages. See README.md.
@@ -7,6 +7,7 @@
 "use strict";
 
 const { execFile, spawn } = require("node:child_process");
+const draw = require("./dial.js");
 
 const SERVICE = "org.kde.kdeconnect";
 const ROOT = "/modules/kdeconnect";
@@ -51,7 +52,7 @@ const known = new Map();
 let daemonOwner = "";
 
 function phone(id) {
-  if (!known.has(id)) known.set(id, { battery: null, ringing: null, missed: [], notes: new Map() });
+  if (!known.has(id)) known.set(id, { battery: null, network: null, ringing: null, missed: [], notes: new Map() });
   return known.get(id);
 }
 
@@ -78,7 +79,16 @@ async function refreshPhones() {
 }
 
 async function loadPhone(id) {
-  await Promise.all([loadBattery(id), loadNotes(id)]);
+  await Promise.all([loadBattery(id), loadNotes(id), loadNetwork(id)]);
+}
+
+async function loadNetwork(id) {
+  try {
+    const p = await props(devicePath(id, "connectivity_report"), `${IFACE}.connectivity_report`, "cellularNetworkType", "cellularNetworkStrength");
+    phone(id).network = p.cellularNetworkStrength >= 0 ? { type: p.cellularNetworkType, strength: p.cellularNetworkStrength } : null;
+  } catch {
+    phone(id).network = null; // no SIM, or the plugin is off
+  }
 }
 
 async function loadBattery(id) {
@@ -173,6 +183,8 @@ function onBusMessage(m) {
   if (!id) return;
   if (plugin === "battery" && m.member === "refreshed") {
     phone(id).battery = { charging: data[0], charge: data[1] };
+  } else if (plugin === "connectivity_report" && m.member === "refreshed") {
+    phone(id).network = data[1] >= 0 ? { type: data[0], strength: data[1] } : null;
   } else if (plugin === "telephony" && m.member === "callReceived") {
     const [event, number, name] = data;
     const who = name || number || "Unknown";
@@ -186,7 +198,11 @@ function onBusMessage(m) {
   } else if (plugin === "notifications" && !noteId) {
     const notes = phone(id).notes;
     if (m.member === "notificationPosted" || m.member === "notificationUpdated") {
-      return void loadNote(id, data[0]).then(renderAll);
+      const posted = m.member === "notificationPosted";
+      return void loadNote(id, data[0]).then(() => {
+        renderAll();
+        if (posted) dialsOnNew(id, data[0]);
+      });
     }
     if (m.member === "notificationRemoved") notes.delete(data[0]);
     if (m.member === "allNotificationsRemoved") notes.clear();
@@ -268,6 +284,7 @@ function filtered(p, settings) {
 function render(context) {
   const control = controls.get(context);
   if (!control) return;
+  if (control.action === "dial") return renderDial(context);
   const now = look(context, control);
   const before = shown.get(context);
   if (before?.title !== now.title) send({ event: "setTitle", context, title: now.title });
@@ -356,6 +373,269 @@ async function sms(context, id, settings) {
   notice(context, "Text sent");
 }
 
+// ---------- the Phone dial ----------
+//
+// Idle, the dial shows a face (clock, weather or the phone) and turning does a job (volume...).
+// A new message from the phone takes the screen: turning goes through the messages, a press
+// dismisses the one shown, and after a while untouched the face comes back. The dial holds
+// exactly the notifications the phone still has.
+
+const FACES = ["clock", "weather", "status"];
+/** context -> { face, mode: "idle" | "message", index, touched, overlay: { uri, until } } */
+const dials = new Map();
+/** context -> the picture last sent */
+const dialShown = new Map();
+
+function dialOf(context, settings) {
+  if (!dials.has(context)) {
+    const face = FACES.indexOf(settings?.face ?? "clock");
+    dials.set(context, { face: face < 0 ? 0 : face, mode: "idle", index: 0, touched: 0, overlay: null });
+  }
+  return dials.get(context);
+}
+
+/** The phone's notifications this dial shows, oldest first. */
+function dialNotes(p, settings) {
+  const apps = String(settings?.apps ?? "").split(",").map((a) => a.trim().toLowerCase()).filter(Boolean);
+  return [...(p?.notes ?? [])].filter(([, n]) => !apps.length || apps.some((a) => String(n.appName).toLowerCase().includes(a)));
+}
+
+const popupMs = (settings) => Math.max(3, Number(settings?.popup ?? 10)) * 1000;
+
+function dialPicture(context, { settings }) {
+  const d = dialOf(context, settings);
+  if (d.overlay && d.overlay.until > Date.now()) return d.overlay.uri;
+  const id = resolve(settings);
+  const p = id ? phone(id) : null;
+  const notes = dialNotes(p, settings);
+  if (d.mode === "message" && notes.length && Date.now() - d.touched < popupMs(settings)) {
+    d.index = Math.min(Math.max(0, d.index), notes.length - 1);
+    return draw.message(notes[d.index][1], d.index, notes.length);
+  }
+  d.mode = "idle";
+  const waiting = notes.length;
+  switch (FACES[d.face]) {
+    case "weather":
+      return draw.weather(weatherFor(settings), { waiting });
+    case "status":
+      return draw.status(
+        { connected: !!p, name: id ? phones.get(id) : String(settings?.phone || "Phone"), battery: p?.battery, network: p?.network, low: Number(settings?.low ?? 20) },
+        { waiting },
+      );
+    default:
+      return draw.clock(new Date(), { waiting, hour12: settings?.clock === "12" ? true : settings?.clock === "24" ? false : undefined });
+  }
+}
+
+function renderDial(context) {
+  const control = controls.get(context);
+  if (!control) return;
+  const uri = dialPicture(context, control);
+  if (dialShown.get(context) === uri) return;
+  if (!dialShown.has(context)) send({ event: "setTitle", context, title: "" }); // no label over the picture
+  dialShown.set(context, uri);
+  send({ event: "setImage", context, image: uri });
+}
+
+function dialOverlay(context, uri, ms = 1500) {
+  const d = dials.get(context);
+  if (!d) return;
+  d.overlay = { uri, until: Date.now() + ms };
+  renderDial(context);
+}
+
+/** A new notification arrived: dials that show its app switch to it. */
+function dialsOnNew(id, noteId) {
+  for (const [context, { action, settings }] of controls) {
+    if (action !== "dial" || resolve(settings) !== id) continue;
+    const notes = dialNotes(phone(id), settings);
+    const at = notes.findIndex(([n]) => n === noteId);
+    if (at < 0) continue;
+    Object.assign(dialOf(context, settings), { mode: "message", index: at, touched: Date.now(), overlay: null });
+    renderDial(context);
+  }
+}
+
+async function dialTurn(context, { settings }, ticks) {
+  const d = dialOf(context, settings);
+  const id = resolve(settings);
+  const notes = dialNotes(id ? phone(id) : null, settings);
+  if (d.mode === "message" && notes.length) {
+    d.index = (((d.index + Math.sign(ticks)) % notes.length) + notes.length) % notes.length;
+    d.touched = Date.now();
+    return renderDial(context);
+  }
+  switch (settings?.turn ?? "volume") {
+    case "volume":
+      return systemVolume(context, ticks);
+    case "phonevolume":
+      return phoneVolume(context, id, ticks);
+    case "face":
+      d.face = (((d.face + Math.sign(ticks)) % FACES.length) + FACES.length) % FACES.length;
+      return renderDial(context);
+    case "messages":
+      if (!notes.length) return dialOverlay(context, draw.notice("No messages"));
+      Object.assign(d, { mode: "message", index: notes.length - 1, touched: Date.now() });
+      return renderDial(context);
+  }
+}
+
+async function dialPress(context, { settings }) {
+  const d = dialOf(context, settings);
+  const id = resolve(settings);
+  const notes = dialNotes(id ? phone(id) : null, settings);
+  try {
+    if (d.mode === "message" && notes.length) {
+      const [noteId, note] = notes[Math.min(d.index, notes.length - 1)];
+      if (!note.dismissable) return dialOverlay(context, draw.notice("The phone keeps this one"));
+      await call(`${devicePath(id, "notifications")}/${noteId}`, `${IFACE}.notifications.notification`, "dismiss");
+      phone(id).notes.delete(noteId);
+      d.touched = Date.now();
+      d.index = Math.max(0, d.index - 1);
+      return renderAll();
+    }
+    // messages waiting: a press shows them, newest first
+    if (notes.length) {
+      Object.assign(d, { mode: "message", index: notes.length - 1, touched: Date.now() });
+      return renderDial(context);
+    }
+    switch (settings?.press ?? "face") {
+      case "face":
+        d.face = (d.face + 1) % FACES.length;
+        return renderDial(context);
+      case "playpause":
+        return playPause(context);
+      case "ring":
+        if (!id) return dialOverlay(context, draw.notice("No phone connected"));
+        await call(devicePath(id, "findmyphone"), `${IFACE}.findmyphone`, "ring");
+        return dialOverlay(context, draw.notice("Ringing your phone…"), 2000);
+    }
+  } catch (e) {
+    log(`dial: ${e.message}`);
+    dialOverlay(context, draw.notice("That didn't work"));
+  }
+}
+
+// turns come faster than wpctl answers: add them up and send one change at a time
+let volumeBusy = false;
+let volumeTicks = 0;
+async function systemVolume(context, ticks) {
+  volumeTicks += ticks;
+  if (volumeBusy) return;
+  volumeBusy = true;
+  try {
+    while (volumeTicks) {
+      const t = volumeTicks;
+      volumeTicks = 0;
+      const step = `${Math.abs(t) * 2}%${t > 0 ? "+" : "-"}`;
+      await run("wpctl", ["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", step]);
+    }
+    const out = await run("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"]);
+    const v = Number(out.match(/([\d.]+)/)?.[1] ?? 0);
+    dialOverlay(context, draw.value(v, /MUTED/.test(out) ? "Muted" : "Volume"));
+  } catch (e) {
+    logOnce(`volume: ${e.message}`);
+    dialOverlay(context, draw.notice("Can't change the volume (wpctl)"));
+  } finally {
+    volumeBusy = false;
+  }
+}
+
+async function phoneVolume(context, id, ticks) {
+  if (!id) return dialOverlay(context, draw.notice("No phone connected"));
+  const path = devicePath(id, "mprisremote");
+  const iface = `${IFACE}.mprisremote`;
+  try {
+    const { volume } = await props(path, iface, "volume");
+    const next = Math.min(100, Math.max(0, volume + ticks * 5));
+    await run("busctl", ["--user", "set-property", SERVICE, path, iface, "volume", "i", String(next)]);
+    dialOverlay(context, draw.value(next / 100, "Phone volume"));
+  } catch (e) {
+    logOnce(`phone volume: ${e.message}`);
+    dialOverlay(context, draw.notice("Nothing playing on the phone"));
+  }
+}
+
+/** Play/pause the computer's player: the one playing, else the first. */
+async function playPause(context) {
+  const list = await run("busctl", ["--user", "--json=short", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames"]).catch(() => "");
+  const names = list ? JSON.parse(list).data[0] : [];
+  const players = names.filter((n) => n.startsWith("org.mpris.MediaPlayer2.") && !n.includes("kdeconnect"));
+  if (!players.length) return dialOverlay(context, draw.notice("Nothing to play"));
+  let chosen = players[0];
+  for (const name of players) {
+    const out = await run("busctl", ["--user", "--json=short", "get-property", name, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlaybackStatus"]).catch(() => "");
+    if (out.includes('"Playing"')) {
+      chosen = name;
+      break;
+    }
+  }
+  await run("busctl", ["--user", "call", chosen, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlayPause"]);
+}
+
+// ---------- weather, from Open-Meteo (free, no account) ----------
+
+const GEOCODING = process.env.KDC_GEOCODING_URL ?? "https://geocoding-api.open-meteo.com/v1/search";
+const FORECAST = process.env.KDC_FORECAST_URL ?? "https://api.open-meteo.com/v1/forecast";
+const WEATHER_EVERY = 15 * 60_000;
+/** "city|units" -> { place, current, error, at, loading } */
+const weathers = new Map();
+
+function weatherFor(settings) {
+  const city = String(settings?.city ?? "").trim();
+  if (!city) return { error: "Set a city in the dial's settings" };
+  const units = settings?.units === "imperial" ? "imperial" : "metric";
+  const key = `${city.toLowerCase()}|${units}`;
+  const w = weathers.get(key);
+  if (!w?.loading && (!w || Date.now() - w.at > (w.error ? 60_000 : WEATHER_EVERY))) loadWeather(key, city, units);
+  return w?.current || w?.error ? w : null;
+}
+
+async function loadWeather(key, city, units) {
+  const old = weathers.get(key);
+  weathers.set(key, { ...old, loading: true });
+  try {
+    let place = old?.place;
+    let where = old?.where;
+    if (!where) {
+      const geo = await fetchJson(`${GEOCODING}?count=1&format=json&name=${encodeURIComponent(city)}`);
+      const hit = geo.results?.[0];
+      if (!hit) throw new Error(`No place called ${city}`);
+      where = { latitude: hit.latitude, longitude: hit.longitude };
+      place = [hit.name, hit.country].filter(Boolean).join(", ");
+    }
+    const unit = units === "imperial" ? "&temperature_unit=fahrenheit" : "";
+    const f = await fetchJson(
+      `${FORECAST}?latitude=${where.latitude}&longitude=${where.longitude}&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto${unit}`,
+    );
+    const current = {
+      temperature: f.current.temperature_2m,
+      code: f.current.weather_code,
+      day: !!f.current.is_day,
+      high: f.daily.temperature_2m_max[0],
+      low: f.daily.temperature_2m_min[0],
+      unit: units === "imperial" ? "F" : "C",
+    };
+    weathers.set(key, { place, where, current, at: Date.now() });
+  } catch (e) {
+    logOnce(`weather for ${city}: ${e.message}`);
+    // keep showing the last weather if there was one
+    weathers.set(key, { ...old, error: old?.current ? undefined : "No weather right now", at: Date.now(), loading: false });
+  }
+  renderAll();
+}
+
+async function fetchJson(url) {
+  const r = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+// the clock, the pop-up running out, the volume ring fading
+setInterval(() => {
+  for (const [context, { action }] of controls) if (action === "dial") renderDial(context);
+}, 1000);
+
 // ---------- HubDeck ----------
 
 const { HUBDECK_PORT: port, HUBDECK_PLUGIN: pluginId, HUBDECK_TOKEN: token } = process.env;
@@ -391,16 +671,26 @@ ws.onmessage = ({ data }) => {
     case "willAppear":
       controls.set(m.context, { action: m.action, settings: m.settings ?? {} });
       shown.delete(m.context);
+      dialShown.delete(m.context);
+      if (m.action === "dial") dials.delete(m.context); // settings changed: start from its face
       render(m.context);
       break;
     case "willDisappear":
       controls.delete(m.context);
       shown.delete(m.context);
+      dialShown.delete(m.context);
       break;
     case "keyDown": {
       const control = { action: m.action, settings: m.settings ?? {} };
       controls.set(m.context, control);
-      press(m.context, control);
+      if (m.action === "dial") dialPress(m.context, control);
+      else press(m.context, control);
+      break;
+    }
+    case "dialRotate": {
+      const control = { action: m.action, settings: m.settings ?? {} };
+      controls.set(m.context, control);
+      if (m.action === "dial") dialTurn(m.context, control, m.ticks);
       break;
     }
     case "error":

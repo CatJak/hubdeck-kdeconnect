@@ -6,6 +6,9 @@ Reads commands on stdin to fake phone events:
   battery <percent> <charging 0|1>   ring <name>   missed <name>   answered
   notify <id> <app> <title>          sticky <id> <app> <title> (can't be dismissed)
   unnotify <id>                      reachable <0|1>
+  signal <type> <strength>
+A title may carry the text after a "|": notify n1 Messages Mum|Dinner on Sunday?
+Also plays a computer media player (org.mpris.MediaPlayer2.mock) and the phone's media volume.
 Like the real daemon, "ring" sends callReceived("callReceived", ...) and "answered" closes the
 call's desktop notification (a CloseNotification call), which is all the daemon does then.
 Logs each method the plugin calls to stdout as "CALL <member> <args>".
@@ -124,7 +127,8 @@ class Notifications(ServiceInterface):
 class Note(ServiceInterface):
     def __init__(self, nid, app, title, dismissable=True):
         super().__init__("org.kde.kdeconnect.device.notifications.notification")
-        self.nid, self._app, self._title, self._dismissable = nid, app, title, dismissable
+        title, _, text = title.partition("|")
+        self.nid, self._app, self._title, self._text, self._dismissable = nid, app, title, text or "body", dismissable
 
     @dbus_property(access=PropertyAccess.READ)
     def appName(self) -> "s":
@@ -136,7 +140,7 @@ class Note(ServiceInterface):
 
     @dbus_property(access=PropertyAccess.READ)
     def text(self) -> "s":
-        return "body"
+        return self._text
 
     @dbus_property(access=PropertyAccess.READ)
     def dismissable(self) -> "b":
@@ -160,6 +164,52 @@ class NotificationServer(ServiceInterface):
         pass
 
 
+class Connectivity(ServiceInterface):
+    def __init__(self):
+        super().__init__("org.kde.kdeconnect.device.connectivity_report")
+
+    @dbus_property(access=PropertyAccess.READ)
+    def cellularNetworkType(self) -> "s":
+        return state["network"][0]
+
+    @dbus_property(access=PropertyAccess.READ)
+    def cellularNetworkStrength(self) -> "i":
+        return state["network"][1]
+
+    @signal()
+    def refreshed(self, t, s) -> "si":
+        return [t, s]
+
+
+class MprisRemote(ServiceInterface):
+    def __init__(self):
+        super().__init__("org.kde.kdeconnect.device.mprisremote")
+
+    @dbus_property(access=PropertyAccess.READWRITE)
+    def volume(self) -> "i":
+        return state["phone_volume"]
+
+    @volume.setter
+    def volume(self, v: "i"):
+        state["phone_volume"] = v
+        log("phonevolume", v)
+
+
+class Player(ServiceInterface):
+    """A media player on the computer."""
+
+    def __init__(self):
+        super().__init__("org.mpris.MediaPlayer2.Player")
+
+    @dbus_property(access=PropertyAccess.READ)
+    def PlaybackStatus(self) -> "s":
+        return "Paused"
+
+    @method()
+    def PlayPause(self):
+        log("PlayPause")
+
+
 class Conversations(ServiceInterface):
     def __init__(self):
         super().__init__("org.kde.kdeconnect.device.conversations")
@@ -170,7 +220,7 @@ class Conversations(ServiceInterface):
         log("sms", text)
 
 
-state = {"reachable": True, "charge": 80, "charging": False, "notes": {}}
+state = {"reachable": True, "charge": 80, "charging": False, "notes": {}, "network": ["LTE", 3], "phone_volume": 50}
 bus = None
 ifaces = {}
 loop = None
@@ -203,8 +253,13 @@ async def main():
     bus.export(f"{BASE}/clipboard", Clipboard())
     bus.export(f"{BASE}/notifications", ifaces["notes"])
     bus.export(BASE, Conversations())
+    ifaces["net"] = Connectivity()
+    bus.export(f"{BASE}/connectivity_report", ifaces["net"])
+    bus.export(f"{BASE}/mprisremote", MprisRemote())
     desktop = await MessageBus().connect()
     desktop.export("/org/freedesktop/Notifications", NotificationServer())
+    desktop.export("/org/mpris/MediaPlayer2", Player())
+    await desktop.request_name("org.mpris.MediaPlayer2.mock")
     await desktop.request_name("org.freedesktop.Notifications")
     await bus.request_name("org.kde.kdeconnect")
     print("READY", flush=True)
@@ -228,6 +283,9 @@ async def main():
                 ifaces["notes"].notificationPosted(nid)
             case ["unnotify", nid]:
                 remove_note(nid)
+            case ["signal", kind, strength]:
+                state["network"] = [kind, int(strength)]
+                ifaces["net"].refreshed(kind, int(strength))
             case ["reachable", r]:
                 state["reachable"] = r == "1"
                 ifaces["device"].reachableChanged(state["reachable"])

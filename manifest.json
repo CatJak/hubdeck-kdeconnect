@@ -1,18 +1,28 @@
 {
   "id": "io.github.catjak.kdeconnect",
   "name": "KDE Connect",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "command": "node plugin.js",
-  "permissions": ["processes"],
+  "permissions": [
+    "processes",
+    "network"
+  ],
   "actions": [
     {
       "id": "ring",
       "name": "Ring my phone",
       "description": "Makes the phone ring so you can find it, even when it's on silent.",
       "icon": "search",
-      "inputs": ["press"],
+      "inputs": [
+        "press"
+      ],
       "params": [
-        { "key": "phone", "label": "Phone (blank: the first connected one)", "type": "text", "default": "" }
+        {
+          "key": "phone",
+          "label": "Phone (blank: the first connected one)",
+          "type": "text",
+          "default": ""
+        }
       ]
     },
     {
@@ -20,10 +30,24 @@
       "name": "Phone battery",
       "description": "Shows the phone's charge. The key turns on when it runs low and isn't charging. Press to refresh.",
       "icon": "zap",
-      "inputs": ["press"],
+      "inputs": [
+        "press"
+      ],
       "params": [
-        { "key": "phone", "label": "Phone (blank: the first connected one)", "type": "text", "default": "" },
-        { "key": "low", "label": "Warn below (%)", "type": "number", "default": 20, "min": 0, "max": 100 }
+        {
+          "key": "phone",
+          "label": "Phone (blank: the first connected one)",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "key": "low",
+          "label": "Warn below (%)",
+          "type": "number",
+          "default": 20,
+          "min": 0,
+          "max": 100
+        }
       ]
     },
     {
@@ -31,9 +55,16 @@
       "name": "Incoming calls",
       "description": "Flashes with the caller's name while the phone rings, then shows missed calls until you press it.",
       "icon": "phone",
-      "inputs": ["press"],
+      "inputs": [
+        "press"
+      ],
       "params": [
-        { "key": "phone", "label": "Phone (blank: the first connected one)", "type": "text", "default": "" }
+        {
+          "key": "phone",
+          "label": "Phone (blank: the first connected one)",
+          "type": "text",
+          "default": ""
+        }
       ]
     },
     {
@@ -41,9 +72,16 @@
       "name": "Send clipboard to phone",
       "description": "Sends what you copied on this computer to the phone's clipboard.",
       "icon": "clipboard-paste",
-      "inputs": ["press"],
+      "inputs": [
+        "press"
+      ],
       "params": [
-        { "key": "phone", "label": "Phone (blank: the first connected one)", "type": "text", "default": "" }
+        {
+          "key": "phone",
+          "label": "Phone (blank: the first connected one)",
+          "type": "text",
+          "default": ""
+        }
       ]
     },
     {
@@ -51,10 +89,22 @@
       "name": "Phone notifications",
       "description": "Shows how many notifications the phone has and the newest one. Press to dismiss the newest. Fill in an app to show only that app's, e.g. Messages for unread texts.",
       "icon": "bell",
-      "inputs": ["press"],
+      "inputs": [
+        "press"
+      ],
       "params": [
-        { "key": "phone", "label": "Phone (blank: the first connected one)", "type": "text", "default": "" },
-        { "key": "app", "label": "Only from this app (blank: all)", "type": "text", "default": "" }
+        {
+          "key": "phone",
+          "label": "Phone (blank: the first connected one)",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "key": "app",
+          "label": "Only from this app (blank: all)",
+          "type": "text",
+          "default": ""
+        }
       ]
     },
     {
@@ -62,12 +112,198 @@
       "name": "Send a text",
       "description": "Sends a fixed text message from the phone. Press once to arm it, again within 3 seconds to send.",
       "icon": "send",
-      "inputs": ["press"],
+      "inputs": [
+        "press"
+      ],
       "params": [
-        { "key": "phone", "label": "Phone (blank: the first connected one)", "type": "text", "default": "" },
-        { "key": "to", "label": "To (phone number)", "type": "text", "default": "" },
-        { "key": "message", "label": "Message", "type": "multiline", "default": "On my way" },
-        { "key": "confirm", "label": "Press twice to send", "type": "select", "default": "yes", "options": [["yes", "Yes"], ["no", "No, send on the first press"]] }
+        {
+          "key": "phone",
+          "label": "Phone (blank: the first connected one)",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "key": "to",
+          "label": "To (phone number)",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "key": "message",
+          "label": "Message",
+          "type": "multiline",
+          "default": "On my way"
+        },
+        {
+          "key": "confirm",
+          "label": "Press twice to send",
+          "type": "select",
+          "default": "yes",
+          "options": [
+            [
+              "yes",
+              "Yes"
+            ],
+            [
+              "no",
+              "No, send on the first press"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dial",
+      "name": "Phone dial",
+      "description": "For the dial. Shows a face (clock, weather or your phone) and turning does a job you pick. A new message from the phone takes the screen: turn to go through your messages, press to dismiss the one shown. While messages wait, a press shows them. The dial holds what the phone still has.",
+      "icon": "circle-dot",
+      "inputs": [
+        "press",
+        "turn"
+      ],
+      "params": [
+        {
+          "key": "phone",
+          "label": "Phone (blank: the first connected one)",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "key": "face",
+          "label": "Face",
+          "type": "select",
+          "default": "clock",
+          "options": [
+            [
+              "clock",
+              "Clock"
+            ],
+            [
+              "weather",
+              "Weather"
+            ],
+            [
+              "status",
+              "Phone: battery and signal"
+            ]
+          ]
+        },
+        {
+          "key": "turn",
+          "label": "Turning does",
+          "type": "select",
+          "default": "volume",
+          "options": [
+            [
+              "volume",
+              "Computer volume"
+            ],
+            [
+              "phonevolume",
+              "Phone media volume"
+            ],
+            [
+              "face",
+              "Switch faces"
+            ],
+            [
+              "messages",
+              "Go through messages"
+            ],
+            [
+              "none",
+              "Nothing"
+            ]
+          ]
+        },
+        {
+          "key": "press",
+          "label": "Pressing does (with no messages waiting)",
+          "type": "select",
+          "default": "face",
+          "options": [
+            [
+              "face",
+              "Next face"
+            ],
+            [
+              "playpause",
+              "Play / pause"
+            ],
+            [
+              "ring",
+              "Ring my phone"
+            ],
+            [
+              "none",
+              "Nothing"
+            ]
+          ]
+        },
+        {
+          "key": "apps",
+          "label": "Messages from these apps (comma-separated, blank: all)",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "key": "popup",
+          "label": "Back to the face after (seconds)",
+          "type": "number",
+          "default": 10,
+          "min": 3,
+          "max": 120
+        },
+        {
+          "key": "city",
+          "label": "Weather: city",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "key": "units",
+          "label": "Weather: temperature in",
+          "type": "select",
+          "default": "metric",
+          "options": [
+            [
+              "metric",
+              "°C"
+            ],
+            [
+              "imperial",
+              "°F"
+            ]
+          ]
+        },
+        {
+          "key": "clock",
+          "label": "Clock",
+          "type": "select",
+          "default": "auto",
+          "options": [
+            [
+              "auto",
+              "As the system"
+            ],
+            [
+              "24",
+              "24-hour"
+            ],
+            [
+              "12",
+              "12-hour"
+            ]
+          ]
+        },
+        {
+          "key": "low",
+          "label": "Phone face: battery warning below (%)",
+          "type": "number",
+          "default": 20,
+          "min": 0,
+          "max": 100
+        }
       ]
     }
   ]

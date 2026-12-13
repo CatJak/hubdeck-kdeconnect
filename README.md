@@ -15,6 +15,25 @@ A [HubDeck](https://github.com/Przemotar/hubdeck) plugin that puts your phone on
 Every action has a **Phone** setting: the phone's name as KDE Connect shows it, or blank for the
 first connected phone.
 
+## The Phone dial
+
+Put **Phone dial** on the dial. It draws the whole round screen:
+
+![The dial's faces: clock, weather, phone, a message, and the volume ring while turning](docs/dial.png)
+
+- **A face** while nothing is happening: the clock, the weather (set a city), or the phone's
+  battery and signal. A badge shows how many messages are waiting.
+- **Turning** does the job you pick: the computer's volume, the phone's media volume, switching
+  faces, going through messages, or nothing.
+- **Pressing** does the job you pick (next face, play/pause, ring the phone), unless messages are
+  waiting: then it shows them.
+- **A new message** from the phone takes the screen with its app, sender and text. Turn to go
+  through all of them ("2 of 5"); press to dismiss the one shown, on the phone too. After a while
+  untouched (10 seconds by default) the face comes back.
+- **Only some apps**: list them, e.g. `Messages, WhatsApp, Discord`, and only those take the dial.
+
+The dial holds exactly what the phone still has: a message cleared on the phone leaves the dial.
+
 ## What you need
 
 - KDE Connect on the computer, with the phone paired and connected. Made for KDE Plasma; it only
@@ -23,6 +42,9 @@ first connected phone.
   **Phone notifications**), phone (for **Incoming calls**) and SMS (for **Send a text**).
 - Node 22 or later (`sudo dnf install nodejs` on Fedora).
 - `busctl`, part of systemd, which Fedora and most distributions already have.
+- For the dial's computer volume, `wpctl`, part of PipeWire (Fedora has it).
+- For the weather face, internet access: it comes from [Open-Meteo](https://open-meteo.com/),
+  free and without an account. The city you set is sent to it; nothing else is.
 
 ## Install
 
@@ -46,7 +68,7 @@ The actions then appear under "What should it do?", in a group called **KDE Conn
 
 `plugin.js` talks to the KDE Connect daemon over the D-Bus session bus with `busctl`, listens for
 its signals (battery, calls, notifications, phones coming and going) with `busctl monitor`, and
-sends texts with `kdeconnect-cli`. HubDeck starts it and talks to it over a local WebSocket; see
+sends texts with `kdeconnect-cli`. `dial.js` draws the dial's screen as SVG. HubDeck starts it and talks to it over a local WebSocket; see
 HubDeck's `docs/PLUGINS.md`. No packages are needed to run it.
 
 ## Tests
