@@ -32,7 +32,10 @@ async function until(check, what, ms = 4000) {
 await until(() => mockOut.includes("READY"), "the mock daemon");
 
 // ---- a fake Open-Meteo ----
+const weatherAsked = { search: 0, lastForecast: "" };
 const weatherServer = createServer((req, res) => {
+  if (req.url.startsWith("/search")) weatherAsked.search++;
+  else weatherAsked.lastForecast = req.url;
   const body = req.url.startsWith("/search")
     ? { results: [{ name: "Warsaw", country: "Poland", latitude: 52.23, longitude: 21.01 }] }
     : { current: { temperature_2m: 21.4, weather_code: 2, is_day: 1 }, daily: { temperature_2m_max: [24.2], temperature_2m_min: [12.1] } };
@@ -84,7 +87,7 @@ const keys = {
   "keys.5": ["notifications", { app: "messages" }],
   "keys.6": ["sms", { to: "+15551234", message: "On my way" }],
   "keys.7": ["battery", { phone: "Nokia" }],
-  dial: ["dial", { city: "Warsaw", clock: "24" }],
+  dial: ["dial", { place: "Warsaw", clock: "24" }],
   "h2/dial": ["dial", { face: "status", turn: "phonevolume", press: "playpause", apps: "messages", popup: 3 }],
 };
 const toHubDeck = (m) => socket.send(JSON.stringify(m));
@@ -201,6 +204,14 @@ try {
   await step("dial: a press goes to the next face, the weather", async () => {
     press("dial");
     await shows("dial", "weather", "21°", "Partly cloudy", "H 24°", "Warsaw, Poland");
+  });
+  await step("dial: a place picked with HubDeck's city search needs no lookup", async () => {
+    const before = weatherAsked.search;
+    keys["knobs.0"] = ["dial", { face: "weather", place: "Kraków|50.0614|19.9366" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.0", settings: keys["knobs.0"][1] });
+    await shows("knobs.0", "the picked place", "Kraków", "21°");
+    assert.equal(weatherAsked.search, before, "no geocoding for a picked place");
+    assert.match(weatherAsked.lastForecast, /latitude=50.0614&longitude=19.9366/);
   });
   await step("dial: turning changes the computer's volume", async () => {
     turn("dial", 3);

@@ -578,25 +578,36 @@ async function playPause(context) {
 const GEOCODING = process.env.KDC_GEOCODING_URL ?? "https://geocoding-api.open-meteo.com/v1/search";
 const FORECAST = process.env.KDC_FORECAST_URL ?? "https://api.open-meteo.com/v1/forecast";
 const WEATHER_EVERY = 15 * 60_000;
-/** "city|units" -> { place, current, error, at, loading } */
+/** "place|units" -> { place, where, current, error, at, loading } */
 const weathers = new Map();
 
+/**
+ * The dial's place: HubDeck's city search stores `Name|lat|lon`; a HubDeck without the search
+ * gives the name typed (and dials set up before the search keep theirs in `city`).
+ */
+function placeOf(settings) {
+  const value = String(settings?.place || settings?.city || "").trim();
+  const [name, lat, lon] = value.split("|");
+  const at = { latitude: Number(lat), longitude: Number(lon) };
+  return lat !== undefined && Number.isFinite(at.latitude) && Number.isFinite(at.longitude) ? { name: name.trim(), where: at } : { name: value, where: null };
+}
+
 function weatherFor(settings) {
-  const city = String(settings?.city ?? "").trim();
-  if (!city) return { error: "Set a city in the dial's settings" };
+  const { name, where } = placeOf(settings);
+  if (!name && !where) return { error: "Search for a city in the dial's settings" };
   const units = settings?.units === "imperial" ? "imperial" : "metric";
-  const key = `${city.toLowerCase()}|${units}`;
+  const key = `${where ? `${where.latitude},${where.longitude}` : name.toLowerCase()}|${units}`;
   const w = weathers.get(key);
-  if (!w?.loading && (!w || Date.now() - w.at > (w.error ? 60_000 : WEATHER_EVERY))) loadWeather(key, city, units);
+  if (!w?.loading && (!w || Date.now() - w.at > (w.error ? 60_000 : WEATHER_EVERY))) loadWeather(key, name, where, units);
   return w?.current || w?.error ? w : null;
 }
 
-async function loadWeather(key, city, units) {
+async function loadWeather(key, city, picked, units) {
   const old = weathers.get(key);
   weathers.set(key, { ...old, loading: true });
   try {
-    let place = old?.place;
-    let where = old?.where;
+    let place = old?.place ?? (picked ? city : undefined);
+    let where = old?.where ?? picked;
     if (!where) {
       const geo = await fetchJson(`${GEOCODING}?count=1&format=json&name=${encodeURIComponent(city)}`);
       const hit = geo.results?.[0];
