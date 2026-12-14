@@ -454,6 +454,22 @@ try {
     await sleep(400);
     assert.equal(count(), before + 2, "two presses, no more");
   });
+  await step("dial: the colour and background picked are drawn", async () => {
+    keys["knobs.6"] = ["dial", { face: "clock", color: "teal", background: "black" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.6", settings: keys["knobs.6"][1] });
+    await shows("knobs.6", "the black background", "#0a0a0a");
+    turn("knobs.6", 1);
+    await shows("knobs.6", "its volume ring, teal on black", ">Volume<", "#5eead4", "#0a0a0a");
+    assert.ok(!images["knobs.6"].includes("#c4b5fd") && !images["knobs.6"].includes("#1d1a2b"), "nothing left in the dial's own purple");
+    // another dial keeps its own colours
+    await sleep(1200); // every dial is drawn again meanwhile
+    assert.ok(images["h2/dial"].includes("#1d1a2b"), "the other dial's own background");
+    assert.ok(!images["h2/dial"].includes("#5eead4") && !images["h2/dial"].includes("#0a0a0a"), "no teal or black on the other dial");
+    // values the dial does not know
+    keys["knobs.6"][1] = { face: "clock", color: "#ff0000", background: "nope" };
+    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.6", settings: keys["knobs.6"][1] });
+    await shows("knobs.6", "the dial's own background", "#1d1a2b");
+  });
   await step("dial: a press sent as keyDown and keyUp counts once", async () => {
     keys["knobs.5"] = ["dial", { face: "status", press: "playpause" }];
     toHubDeck({ event: "willAppear", action: "dial", context: "knobs.5", settings: keys["knobs.5"][1] });

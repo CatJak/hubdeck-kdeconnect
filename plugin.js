@@ -589,7 +589,7 @@ function dialPicture(context, { settings }) {
   const d = dialOf(context, settings);
   const now = Date.now();
   if (d.overlay && d.overlay.until > now) return d.overlay.uri;
-  draw.use(settings?.font);
+  draw.look(settings);
   const id = resolve(settings);
   const p = id ? phone(id) : null;
   const ringing = dialCall(d, p);
@@ -635,10 +635,15 @@ function renderDial(context) {
   send({ event: "setImage", context, image: uri });
 }
 
-function dialOverlay(context, uri, ms = 1500) {
+/**
+ * Shows a picture over the dial's face for a moment. `picture` draws it: it is called once the
+ * dial's own font and colours are set, which another dial may have changed while this one waited.
+ */
+function dialOverlay(context, picture, ms = 1500) {
   const d = dials.get(context);
   if (!d) return;
-  d.overlay = { uri, until: Date.now() + ms };
+  draw.look(controls.get(context)?.settings);
+  d.overlay = { uri: picture(), until: Date.now() + ms };
   renderDial(context);
 }
 
@@ -663,8 +668,8 @@ function dialsOnNew(id, noteId) {
 function dialsOnMissed(id, who) {
   for (const [context, { settings }] of dialsOf(id)) {
     dialOf(context, settings);
-    draw.use(settings?.font);
-    dialOverlay(context, draw.notice(who, "Missed call"), 5000);
+    draw.look(settings);
+    dialOverlay(context, () => draw.notice(who, "Missed call"), 5000);
   }
 }
 
@@ -681,7 +686,7 @@ async function dialTurn(context, control, ticks) {
 
 async function dialTurned(context, { settings }, ticks) {
   const d = dialOf(context, settings);
-  draw.use(settings?.font);
+  draw.look(settings);
   const id = resolve(settings);
   const p = id ? phone(id) : null;
   const notes = dialNotes(p, settings);
@@ -713,7 +718,7 @@ async function dialTurned(context, { settings }, ticks) {
       d.view = { hour: 0, mode: 0 };
       return renderDial(context);
     case "messages":
-      if (!notes.length) return dialOverlay(context, draw.notice("No messages"));
+      if (!notes.length) return dialOverlay(context, () => draw.notice("No messages"));
       Object.assign(d, { mode: "message", index: notes.length - 1, touched: Date.now() });
       return renderDial(context);
   }
@@ -750,7 +755,7 @@ function weatherPress(context, d, settings) {
     case "refresh":
       weatherFor(settings, true);
       d.view = { hour: 0, mode: 0 };
-      dialOverlay(context, draw.notice("Refreshing the weather…"), 900);
+      dialOverlay(context, () => draw.notice("Refreshing the weather…"), 900);
       return true;
   }
   return false;
@@ -767,7 +772,7 @@ async function dialPress(context, control) {
 
 async function dialPressed(context, { settings }) {
   const d = dialOf(context, settings);
-  draw.use(settings?.font);
+  draw.look(settings);
   const id = resolve(settings);
   const p = id ? phone(id) : null;
   const notes = dialNotes(p, settings);
@@ -781,7 +786,7 @@ async function dialPressed(context, { settings }) {
     if (d.mode === "message" && notes.length) {
       const [noteId, note] = notes[Math.min(d.index, notes.length - 1)];
       debug(`dial ${context}: press dismisses message ${Math.min(d.index, notes.length - 1) + 1} of ${notes.length} (dismissable: ${!!note.dismissable})`);
-      if (!note.dismissable) return dialOverlay(context, draw.notice("The phone keeps this one"));
+      if (!note.dismissable) return dialOverlay(context, () => draw.notice("The phone keeps this one"));
       await call(`${devicePath(id, "notifications")}/${noteId}`, `${IFACE}.notifications.notification`, "dismiss");
       phone(id).notes.delete(noteId);
       d.touched = Date.now();
@@ -807,14 +812,14 @@ async function dialPressed(context, { settings }) {
       case "playpause":
         return await playPause(context);
       case "ring":
-        if (!id) return dialOverlay(context, draw.notice("No phone connected"));
+        if (!id) return dialOverlay(context, () => draw.notice("No phone connected"));
         await call(devicePath(id, "findmyphone"), `${IFACE}.findmyphone`, "ring");
-        return dialOverlay(context, draw.notice("Ringing your phone…"), 2000);
+        return dialOverlay(context, () => draw.notice("Ringing your phone…"), 2000);
     }
   } catch (e) {
     log(`dial: ${e.message}`);
     debugFile(`dial ${context}: press failed: ${e?.stack ?? e}`);
-    dialOverlay(context, draw.notice("That didn't work"));
+    dialOverlay(context, () => draw.notice("That didn't work"));
   }
 }
 
@@ -835,27 +840,27 @@ async function systemVolume(context, ticks) {
     const out = await run("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"]);
     const v = Number(out.match(/([\d.]+)/)?.[1] ?? 0);
     const muted = /MUTED/.test(out);
-    dialOverlay(context, draw.value(v, muted ? "Muted" : "Volume", { muted }));
+    dialOverlay(context, () => draw.value(v, muted ? "Muted" : "Volume", { muted }));
   } catch (e) {
     logOnce(`volume: ${e.message}`);
-    dialOverlay(context, draw.notice("Can't change the volume (wpctl)"));
+    dialOverlay(context, () => draw.notice("Can't change the volume (wpctl)"));
   } finally {
     volumeBusy = false;
   }
 }
 
 async function phoneVolume(context, id, ticks) {
-  if (!id) return dialOverlay(context, draw.notice("No phone connected"));
+  if (!id) return dialOverlay(context, () => draw.notice("No phone connected"));
   const path = devicePath(id, "mprisremote");
   const iface = `${IFACE}.mprisremote`;
   try {
     const { volume } = await props(path, iface, "volume");
     const next = Math.min(100, Math.max(0, volume + ticks * 5));
     await run("busctl", ["--user", "set-property", SERVICE, path, iface, "volume", "i", String(next)]);
-    dialOverlay(context, draw.value(next / 100, "Phone volume"));
+    dialOverlay(context, () => draw.value(next / 100, "Phone volume"));
   } catch (e) {
     logOnce(`phone volume: ${e.message}`);
-    dialOverlay(context, draw.notice("Nothing playing on the phone"));
+    dialOverlay(context, () => draw.notice("Nothing playing on the phone"));
   }
 }
 
@@ -864,7 +869,7 @@ async function playPause(context) {
   const list = await run("busctl", ["--user", "--json=short", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames"]).catch(() => "");
   const names = list ? JSON.parse(list).data[0] : [];
   const players = names.filter((n) => n.startsWith("org.mpris.MediaPlayer2.") && !n.includes("kdeconnect"));
-  if (!players.length) return dialOverlay(context, draw.notice("Nothing to play"));
+  if (!players.length) return dialOverlay(context, () => draw.notice("Nothing to play"));
   let chosen = players[0];
   for (const name of players) {
     const out = await run("busctl", ["--user", "--json=short", "get-property", name, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlaybackStatus"]).catch(() => "");
@@ -1076,9 +1081,9 @@ function debug(message) {
 /** The dial's settings that are choices, not texts; of the texts only whether they are filled in. */
 function debugSettings(settings) {
   const s = settings ?? {};
-  const choices = ["face", "turn", "press", "weatherturn", "weatherpress", "motion", "font", "units", "popup"].filter((k) => s[k] !== undefined).map((k) => `${k}=${String(s[k]).slice(0, 20)}`);
+  const choices = ["face", "turn", "press", "weatherturn", "weatherpress", "motion", "font", "color", "background", "units", "popup"].filter((k) => s[k] !== undefined).map((k) => `${k}=${String(s[k]).slice(0, 20)}`);
   const texts = ["phone", "place", "city", "apps"].filter((k) => String(s[k] ?? "").trim()).map((k) => `${k}:set`);
-  const others = Object.keys(s).filter((k) => !["face", "turn", "press", "weatherturn", "weatherpress", "motion", "font", "units", "popup", "phone", "place", "city", "apps"].includes(k));
+  const others = Object.keys(s).filter((k) => !["face", "turn", "press", "weatherturn", "weatherpress", "motion", "font", "color", "background", "units", "popup", "phone", "place", "city", "apps"].includes(k));
   return [...choices, ...texts, ...(others.length ? [`other keys: ${others.join(",").slice(0, 80)}`] : [])].join(" ") || "none";
 }
 

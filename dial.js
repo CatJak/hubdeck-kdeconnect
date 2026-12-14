@@ -37,12 +37,44 @@ function use(key) {
 }
 
 const width = (s, px) => metrics.width(s, px, font);
-const BG_TOP = "#1d1a2b";
-const BG_BOTTOM = "#0d0b13";
+
+/** The colours the dial offers for its ring, badge and highlights. */
+const COLORS = {
+  purple: "#c4b5fd",
+  blue: "#93c5fd",
+  teal: "#5eead4",
+  green: "#86efac",
+  amber: "#fcd34d",
+  orange: "#fdba74",
+  red: "#fca5a5",
+  pink: "#f9a8d4",
+  white: "#f2f0f7",
+};
+/**
+ * The backgrounds the dial offers, all dark so the light text reads on each: the gradient's top
+ * and bottom, an empty ring's track and its fainter kind, and the quieter text.
+ */
+const BACKGROUNDS = {
+  purple: { top: "#1d1a2b", bottom: "#0d0b13", track: "#3a3646", faint: "#2a2735", muted: "#a8a4b5" },
+  black: { top: "#0a0a0a", bottom: "#000000", track: "#333333", faint: "#222222", muted: "#a3a3a3" },
+  graphite: { top: "#26272b", bottom: "#121316", track: "#43454c", faint: "#303238", muted: "#a9abb3" },
+  navy: { top: "#14213d", bottom: "#0a1020", track: "#2f3d5c", faint: "#212c47", muted: "#a3aec4" },
+  forest: { top: "#12291f", bottom: "#08130e", track: "#2f4a3d", faint: "#20352b", muted: "#a3b8ad" },
+  wine: { top: "#2b1420", bottom: "#140a10", track: "#4a2f3b", faint: "#36202b", muted: "#bba6b0" },
+};
+let ACCENT = COLORS.purple;
+let { top: BG_TOP, bottom: BG_BOTTOM, track: TRACK, faint: TRACK_FAINT, muted: MUTED } = BACKGROUNDS.purple;
+
+/**
+ * Draw what follows as this dial's settings ask: its font, colour and background. Anything
+ * unknown is the dial's own look.
+ */
+function look(settings) {
+  use(settings?.font);
+  ACCENT = Object.hasOwn(COLORS, settings?.color) ? COLORS[settings.color] : COLORS.purple;
+  ({ top: BG_TOP, bottom: BG_BOTTOM, track: TRACK, faint: TRACK_FAINT, muted: MUTED } = Object.hasOwn(BACKGROUNDS, settings?.background) ? BACKGROUNDS[settings.background] : BACKGROUNDS.purple);
+}
 const FG = "#f2f0f7";
-const MUTED = "#a8a4b5";
-const ACCENT = "#c4b5fd";
-const TRACK = "#3a3646";
 const GOOD = "#86efac";
 const BAD = "#f87171";
 
@@ -155,7 +187,7 @@ function position(index, count, y) {
 function clock(now, { waiting = 0, hour12, seconds = true } = {}) {
   const time = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12 });
   const date = now.toLocaleDateString([], { weekday: "long", day: "numeric", month: "short" });
-  const edge = seconds ? ring(now.getSeconds() / 60, { r: 113, wide: 4, track: "#2a2735" }) : "";
+  const edge = seconds ? ring(now.getSeconds() / 60, { r: 113, wide: 4, track: TRACK_FAINT }) : "";
   return svg(edge + badge(waiting) + line(140, 66, FG, time, { min: 40, margin: 22 }) + line(174, 17, MUTED, date, { min: 13, margin: 24 }));
 }
 
@@ -358,7 +390,7 @@ function age(at, now = Date.now()) {
 
 /** A message. `left`: the share (0..1) of its time on the screen that is left, drawn as a ring. */
 function message(note, index, count, { left, now } = {}) {
-  let body = left === undefined ? "" : ring(left, { r: 115, wide: 4, track: "#2a2735" });
+  let body = left === undefined ? "" : ring(left, { r: 115, wide: 4, track: TRACK_FAINT });
   const rows = count > 1 ? 5 : 6;
   // a short message sits in the middle, not at the top of an empty screen
   const spare = rows - wrap(note.text, 103, 16, rows, 20, 14).length;
@@ -400,4 +432,4 @@ function notice(s, title = "") {
   return svg(paragraph(s, y, 19, FG, 3, 25, 22));
 }
 
-module.exports = { use, FAMILIES, clock, scene, weatherNote, places, status, message, call, value, notice, skyWord, age, clean, cut, room };
+module.exports = { use, look, FAMILIES, COLORS, BACKGROUNDS, clock, scene, weatherNote, places, status, message, call, value, notice, skyWord, age, clean, cut, room };

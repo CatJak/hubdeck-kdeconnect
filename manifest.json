@@ -1,7 +1,7 @@
 {
   "id": "io.github.catjak.kdeconnect",
   "name": "KDE Connect",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "command": "node plugin.js",
   "permissions": [
     "processes",
@@ -492,6 +492,82 @@
             ]
           ],
           "help": "A font this computer doesn't have is drawn in HubDeck's own."
+        },
+        {
+          "key": "color",
+          "label": "Colour (the ring, the badge and highlights)",
+          "type": "select",
+          "default": "purple",
+          "options": [
+            [
+              "purple",
+              "Purple"
+            ],
+            [
+              "blue",
+              "Blue"
+            ],
+            [
+              "teal",
+              "Teal"
+            ],
+            [
+              "green",
+              "Green"
+            ],
+            [
+              "amber",
+              "Amber"
+            ],
+            [
+              "orange",
+              "Orange"
+            ],
+            [
+              "red",
+              "Red"
+            ],
+            [
+              "pink",
+              "Pink"
+            ],
+            [
+              "white",
+              "White"
+            ]
+          ]
+        },
+        {
+          "key": "background",
+          "label": "Background",
+          "type": "select",
+          "default": "purple",
+          "options": [
+            [
+              "purple",
+              "Dark purple"
+            ],
+            [
+              "black",
+              "Black"
+            ],
+            [
+              "graphite",
+              "Graphite"
+            ],
+            [
+              "navy",
+              "Navy"
+            ],
+            [
+              "forest",
+              "Forest green"
+            ],
+            [
+              "wine",
+              "Wine red"
+            ]
+          ]
         },
         {
           "key": "motion",

@@ -105,6 +105,10 @@ pick again, change what you typed. Adding the region or country narrows the list
 - **Font**: HubDeck's own (IBM Plex Sans), or Noto Sans, Liberation Sans, Noto Serif, Liberation
   Serif, Noto Sans Mono or Liberation Mono. A font the computer doesn't have is drawn in HubDeck's
   own.
+- **Colour**: the ring, the badge and the highlights in purple, blue, teal, green, amber, orange,
+  red, pink or white.
+- **Background**: dark purple, black, graphite, navy, forest green or wine red. The weather's
+  skies and the green call screen keep their own colours.
 - **Motion**: the sky moves and the clock's ring counts seconds. Set it to still pictures if you
   prefer, or if it slows HubDeck down.
 
