@@ -1,6 +1,6 @@
 # To test on the real deck
 
-Versions 0.4.0 to 0.4.2 have only run against the fakes (`npm test`, 59 checks). These need the real
+Versions 0.4.0 to 0.4.3 have only run against the fakes (`npm test`, 59 checks). These need the real
 HubDeck, dial and phone. Update first, then restart HubDeck:
 
 ```bash
@@ -10,9 +10,44 @@ git -C ~/.local/share/dev.hubdeck.app/plugins/kdeconnect pull
 If something fails, HubDeck's log has the plugin's lines (they start with `plugin
 io.github.catjak.kdeconnect:`); start HubDeck from a terminal to see them.
 
+## The debug log (0.4.3: do this first)
+
+0.4.3 fixes nothing; it writes down what the plugin receives. After the update and restart:
+
+1. Check the version is 0.4.3:
+
+   ```bash
+   grep '"version"' ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/manifest.json
+   ```
+2. Start with an empty log:
+
+   ```bash
+   rm -f ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/debug.log
+   ```
+3. Quit HubDeck and start it again. Then, slowly, a few seconds apart:
+   - on the clock face: turn one click, then press once;
+   - on the weather face, in "Which place?": turn one click, then press once;
+   - wait ten seconds.
+4. Send all of it:
+
+   ```bash
+   cat ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/debug.log
+   ```
+
+Expected: a `started: version 0.4.3` line, a `received willAppear` line for each key and the
+dial, and for each turn and press a `received dialRotate` / `received keyDown` line followed by
+`dial ...: turn` / `dial ...: press` lines. The log holds no message texts, names or cities.
+
+If the file is missing or empty, the plugin did not start or cannot write there; HubDeck's log
+should have the same lines:
+
+```bash
+grep -h "io.github.catjak.kdeconnect" ~/.local/share/dev.hubdeck.app/logs/hubdeck*.log | tail -n 200
+```
+
 ## The dial
 
-**Known broken on the real deck at 0.4.2:** a press does not show waiting messages or pick a
+**Known broken on the real deck at 0.4.2 (0.4.3 only adds the debug log):** a press does not show waiting messages or pick a
 place. See "Open bug" in `HANDOFF.md`; steps 3, 4 and 6 below cannot pass until it is fixed.
 
 1. **Look.** Go through the faces. The text should be in HubDeck's font, centred, and not cut by

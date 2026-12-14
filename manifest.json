@@ -1,7 +1,7 @@
 {
   "id": "io.github.catjak.kdeconnect",
   "name": "KDE Connect",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "command": "node plugin.js",
   "permissions": [
     "processes",

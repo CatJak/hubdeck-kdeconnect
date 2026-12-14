@@ -1,59 +1,58 @@
 # Handoff
 
-## Open bug, reported by the owner on the real deck (2026-12-14, version 0.4.2)
+## Waiting for the owner's debug log (2026-12-14, version 0.4.3)
 
-**"The dial is broken on the on-press functionality: I cannot see messages or select a city."**
+0.4.3 only adds logging; it fixes nothing. The owner runs "The debug log" at the top of
+`TESTING.md` and pastes `debug.log`. **Do not change the dial's behaviour before that log is read.**
 
-That is everything known. A press on the Phone dial does not do its job on the real HubDeck:
-waiting messages are not shown, and the place picker ("Which place?") does not take the pick.
-The same presses pass in the fake bench (`npm test`, the steps named "dial: with messages
-waiting, a press shows them" and "dial: a name several places have is picked on the dial"), so the
-bench does not behave like the real HubDeck here. **Find out how before changing code.**
+### What the owner has said so far
 
-### Not known yet: ask the owner first
+- The clock face shows, and **turning works**. A **press does nothing**.
+- On the weather face the dial is stuck in "Which place?": the options show, a press does not
+  pick one, so nothing else on that face can be reached.
+- Not answered yet: whether the press worked in 0.3.1; whether a press shows "That didn't work";
+  whether a new message takes the dial by itself; whether a hold or double press is bound on the
+  dial; whether "Still pictures" changes anything.
+- HubDeck's log is `~/.local/share/dev.hubdeck.app/logs/hubdeck.log` by its source (`lib.rs`,
+  Tauri's log folder); the owner pasted lines in its format but did not confirm the path. The
+  excerpt (2026-12-13 19:10 to 19:12) had no plugin lines, "engine busy 1-3 %" with the dial drawn
+  3 to 3.7 times a second, and "profiles folder changed: profiles read again" every few seconds.
 
-1. Does **turning** work (volume ring on the clock face, hours on the weather face, going through
-   the places in "Which place?")? Or is it only the press?
-2. Did the dial's press work in **0.3.1** (next face, showing messages)? "Everything passed" at
-   0.3.1 was never broken down for the dial.
-3. On a press, does the dial show **"That didn't work"**, change for a moment and jump back, or
-   do nothing at all?
-4. Does a **new message take the dial by itself** when it arrives, without a press?
-5. Does the press work on the **clock face** (next face) and fail only on the weather face?
-6. Is anything bound to the dial's **hold** or **double press** in the profile?
-7. Is **Motion** on? Does setting it to "Still pictures" change anything?
+### What 0.4.3 logs
 
-### What to collect from the owner's PC
+Always on, to HubDeck's log (`plugin io.github.catjak.kdeconnect: kdeconnect: debug: ...`) and to
+`debug.log` in the plugin's folder (emptied when it passes 1 MB; in `.gitignore`):
 
-- HubDeck's log while pressing the dial. The plugin's lines start with
-  `plugin io.github.catjak.kdeconnect:`; a press that throws logs `dial: <error>`. Where HubDeck
-  writes its log on Linux is **not known**: ask, or have HubDeck started from a terminal.
-- Whether HubDeck sees the press at all. Its local API reports every control
-  (`{"event":"input","control":"dial","kind":"down"}`, HubDeck's `docs/PLUGINS.md`, "Local API");
-  the port and token are in `api-port` and `api-token` in HubDeck's data folder. A ten-line Node
-  script that connects and prints these would settle it; it is not written yet.
-- The plugin has **no debug logging of what it receives**. The first change should be exactly
-  that: log every `keyDown`, `keyUp`, `dialRotate`, `willAppear` and `willDisappear` with its
-  context (not the settings' texts), and each change of a dial's mode, behind a setting or an
-  environment variable. Then have the owner press the dial once on each face and send the log.
+- every message from HubDeck except `state`: event, action, context, ticks; for the dial its
+  settings' choices (face, turn, press...) and only whether the texts are filled in;
+- the dial's state before and after each press and turn, which branch a press took, a new message
+  taking the dial, the return to idle, `willAppear` forgetting a dial's state;
+- place search (count found, failure), a place picked and whether `places.json` was written,
+  weather loaded or failed;
+- the start (version, Node, pid) and an uncaught error or rejection before the plugin ends
+  (file only; the plugin ended on these before too, without a trace).
 
-### Guesses, none of them checked
+Once the bug is fixed: put the logging behind a switch or take it out.
 
-These come from reading HubDeck 0.2.5's source (`app/src-tauri/src/engine/`), not from running it.
+### Read in HubDeck 0.2.5's source for this bug (not run)
 
-- **`willAppear` wipes the dial's state.** The plugin forgets a dial's face, message mode and
-  picker position on every `willAppear` (`dials.delete` in `ws.onmessage`). If the real HubDeck
-  sends `willAppear` more often than the bench does (after a redraw, a page or profile change, a
-  settings save), a press would be undone at once. In the source, `plugins::set_visible` resends
-  it only when the control or its settings changed; that was read, not observed.
-- **The picture stream.** Since 0.4.0 the plugin sends up to five pictures a second on the
-  weather face and one a second on the clock face. Each makes HubDeck redraw all keys
-  (`on_plugin` ends in `redraw_keys()`). If that keeps HubDeck's engine busy, presses could be late
-  or lost. Question 7 tests this.
-- **Gestures.** With a hold or double press bound on the dial, HubDeck decides a plain press only
-  after a delay and sends it under the context `dial`, the others as `dial:hold` /
-  `dial:double`, which the plugin would treat as different dials.
-- **An error in `dialPress`.** It would show "That didn't work" and log `dial: ...`.
+- A dial press and a turn go the same way: `on_input` -> `fire` -> `plugins::input`
+  (`engine/mod.rs`, `engine/plugins.rs`), as `keyDown`/`keyUp` and `dialRotate` under the same
+  context. A plugin action also gets `keyUp`.
+- Two things change that: a hold or double press bound on the control (`engine/gestures.rs`: the
+  plain press is decided at release or later, the others go out as `<id>:hold`, `<id>:double`),
+  and the binding's `swapTurns` (`swapped_input`: a plain turn goes out as `keyDown`, turns,
+  `keyUp`; a press without turns as `keyDown` and `keyUp` at release).
+- Before the binding, `on_input` swallows input while the screens are blanked, the screensaver
+  runs, a calibration or game is on, drafts are compared, or a question waits on the deck.
+- `check_profiles_folder` runs every 4 s and reloads on any change of the newest `.json` there;
+  it redraws, and `set_visible` resends `willAppear` only for a control whose action or settings
+  changed. What writes to the owner's profiles folder every few seconds is not known.
+- HubDeck logs a plugin's `log` message at info level.
+
+None of this explains a press that does nothing while a turn works. The plugin's own press and
+pick code (`dialPress`, `weatherPress`, `pickPlace`) was read again and no fault was found by
+reading.
 
 ### Meanwhile, to get the 0.3.1 dial back on the owner's PC
 
@@ -79,7 +78,8 @@ git -C ~/.local/share/dev.hubdeck.app/plugins/kdeconnect checkout main
 
 ## State
 
-Version 0.4.2, committed on `main`. `npm test`: 59 checks pass against the fakes.
+Version 0.4.3, committed on `main`. `npm test`: 59 checks pass against the fakes. 0.4.3 is 0.4.2
+plus the debug log.
 
 0.4.0 redesigned the Phone dial:
 
@@ -104,7 +104,8 @@ Version 0.4.2, committed on `main`. `npm test`: 59 checks pass against the fakes
 
 ## Verified, and how
 
-- Against the fakes only: everything in 0.4.0 to 0.4.2.
+- Against the fakes only: everything in 0.4.0 to 0.4.3. The debug lines were seen in the bench's
+  output; `debug.log` has not been seen written on the owner's PC.
 - Read in HubDeck's source (0.2.5), not run: the font of plugin pictures (and that a picture naming a system font gets it), the `openUrl` message,
   the `place` param falling back to text.
 - On real hardware, by the owner, at 0.3.1: all keys except the incoming-calls key.
@@ -112,7 +113,7 @@ Version 0.4.2, committed on `main`. `npm test`: 59 checks pass against the fakes
 
 ## Next
 
-1. The open bug above: questions to the owner, debug logging, then the fix.
+1. The owner's `debug.log`; from it the cause; the bench made to fail the same way; the fix.
 2. The owner runs `TESTING.md` on the real deck.
 - Still open: a proper README and which documentation to delete; features that might fit (run a
   phone command, send a link or file, an LED for low battery or a call, a ping key).

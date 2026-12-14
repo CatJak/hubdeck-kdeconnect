@@ -7,7 +7,7 @@
 "use strict";
 
 const { execFile, spawn } = require("node:child_process");
-const { readFileSync, writeFileSync } = require("node:fs");
+const { appendFileSync, readFileSync, statSync, writeFileSync } = require("node:fs");
 const path = require("node:path");
 const draw = require("./dial.js");
 
@@ -602,6 +602,7 @@ function dialPicture(context, { settings }) {
     const left = 1 - (Math.floor((now - d.touched) / 500) * 500) / stays;
     return draw.message(notes[d.index][1], d.index, notes.length, { left, now });
   }
+  if (d.mode !== "idle") debug(`dial ${context}: mode ${d.mode} -> idle (${notes.length ? `shown ${Math.round((now - d.touched) / 1000)} s of ${stays / 1000}` : "no messages left"})`);
   d.mode = "idle";
   const waiting = notes.length;
   switch (FACES[d.face]) {
@@ -652,6 +653,7 @@ function dialsOnNew(id, noteId) {
     const notes = dialNotes(phone(id), settings);
     const at = notes.findIndex(([n]) => n === noteId);
     if (at < 0) continue;
+    debug(`dial ${context}: a new message takes it (${at + 1} of ${notes.length})`);
     Object.assign(dialOf(context, settings), { mode: "message", index: at, touched: Date.now(), overlay: null });
     renderDial(context);
   }
@@ -668,7 +670,16 @@ function dialsOnMissed(id, who) {
 
 const around = (i, n) => ((i % n) + n) % n;
 
-async function dialTurn(context, { settings }, ticks) {
+async function dialTurn(context, control, ticks) {
+  debug(`dial ${context}: turn ${ticks}, before: ${debugDial(context, control.settings)}`);
+  try {
+    await dialTurned(context, control, ticks);
+  } finally {
+    debug(`dial ${context}: turn done, after: ${debugDial(context, control.settings)}`);
+  }
+}
+
+async function dialTurned(context, { settings }, ticks) {
   const d = dialOf(context, settings);
   draw.use(settings?.font);
   const id = resolve(settings);
@@ -745,7 +756,16 @@ function weatherPress(context, d, settings) {
   return false;
 }
 
-async function dialPress(context, { settings }) {
+async function dialPress(context, control) {
+  debug(`dial ${context}: press, before: ${debugDial(context, control.settings)}`);
+  try {
+    await dialPressed(context, control);
+  } finally {
+    debug(`dial ${context}: press done, after: ${debugDial(context, control.settings)}`);
+  }
+}
+
+async function dialPressed(context, { settings }) {
   const d = dialOf(context, settings);
   draw.use(settings?.font);
   const id = resolve(settings);
@@ -754,11 +774,13 @@ async function dialPress(context, { settings }) {
   try {
     const ringing = dialCall(d, p);
     if (ringing) {
+      debug(`dial ${context}: press hides the call`);
       d.callHidden = ringing.at; // off this dial; the phone goes on ringing
       return renderDial(context);
     }
     if (d.mode === "message" && notes.length) {
       const [noteId, note] = notes[Math.min(d.index, notes.length - 1)];
+      debug(`dial ${context}: press dismisses message ${Math.min(d.index, notes.length - 1) + 1} of ${notes.length} (dismissable: ${!!note.dismissable})`);
       if (!note.dismissable) return dialOverlay(context, draw.notice("The phone keeps this one"));
       await call(`${devicePath(id, "notifications")}/${noteId}`, `${IFACE}.notifications.notification`, "dismiss");
       phone(id).notes.delete(noteId);
@@ -767,13 +789,18 @@ async function dialPress(context, { settings }) {
       return renderAll();
     }
     // a place to pick comes first: there is no weather to show until then
-    if (FACES[d.face] === "weather" && weatherFor(settings).choose) return void weatherPress(context, d, settings);
+    if (FACES[d.face] === "weather" && weatherFor(settings).choose) {
+      debug(`dial ${context}: press picks a place`);
+      return void weatherPress(context, d, settings);
+    }
     // messages waiting: a press shows them, newest first
     if (notes.length) {
+      debug(`dial ${context}: press shows the messages (${notes.length})`);
       Object.assign(d, { mode: "message", index: notes.length - 1, touched: Date.now() });
       return renderDial(context);
     }
-    if (FACES[d.face] === "weather" && weatherPress(context, d, settings)) return;
+    if (FACES[d.face] === "weather" && weatherPress(context, d, settings)) return void debug(`dial ${context}: press handled by the weather face`);
+    debug(`dial ${context}: press does its own job (${String(settings?.press ?? "face").slice(0, 20)})`);
     switch (settings?.press ?? "face") {
       case "face":
         return nextFace(context, d);
@@ -786,6 +813,7 @@ async function dialPress(context, { settings }) {
     }
   } catch (e) {
     log(`dial: ${e.message}`);
+    debugFile(`dial ${context}: press failed: ${e?.stack ?? e}`);
     dialOverlay(context, draw.notice("That didn't work"));
   }
 }
@@ -926,11 +954,13 @@ async function search(typed, text) {
       .filter((h) => isPlace(h) && typeof h.name === "string")
       .filter((h) => wanted.every((w) => [h.admin1, h.admin2, h.country, h.country_code].some((v) => String(v ?? "").toLowerCase().startsWith(w))))
       .map((h) => ({ name: h.name, detail: [h.admin1, h.country].filter((v) => typeof v === "string" && v).join(", "), latitude: h.latitude, longitude: h.longitude }));
+    debug(`place search: ${hits.length} place(s) found (${Array.isArray(geo.results) ? geo.results.length : 0} in the answer)`);
     if (!hits.length) searches.set(typed, { error: `No place called ${text}. Check the spelling, or add the country, e.g. "Paris, France"`, at: Date.now() });
     else if (hits.length === 1) pickPlace(text, hits[0]);
     else searches.set(typed, { hits, at: Date.now() });
   } catch (e) {
     logOnce(`place search: ${e.message}`);
+    debug(`place search failed: ${e.message}`);
     searches.set(typed, { error: "Can't search for the place right now", retry: true, at: Date.now() });
   }
   renderAll();
@@ -945,8 +975,10 @@ function pickPlace(text, hit) {
   searches.delete(typed);
   try {
     writeFileSync(PLACES_FILE, JSON.stringify(picks, null, 2));
+    debug(`place picked and saved (${Object.keys(picks).length} remembered)`);
   } catch (e) {
     logOnce(`cannot save the place: ${e.message}`);
+    debug(`place picked, not saved: ${e.message}`);
   }
 }
 
@@ -975,8 +1007,10 @@ async function loadWeather(key, where, units) {
       .map((d, i) => [String(d), f.daily.temperature_2m_min?.[i], f.daily.temperature_2m_max?.[i], code(f.daily.weather_code?.[i])])
       .filter(([, lo, hi]) => Number.isFinite(lo) && Number.isFinite(hi));
     weathers.set(key, { where, current, hours, days, at: Date.now() });
+    debug(`weather loaded: ${hours.length} hours, ${days.length} days`);
   } catch (e) {
     logOnce(`weather: ${e.message}`);
+    debug(`weather failed: ${e.message}`);
     // keep showing the last weather if there was one
     weathers.set(key, { ...old, where, error: old?.current ? undefined : "No weather right now", at: Date.now(), loading: false });
   }
@@ -1008,6 +1042,80 @@ function log(message) {
   send({ event: "log", message: `kdeconnect: ${message}` });
 }
 
+// ---------- debug log: what HubDeck sends and what the dial does with it ----------
+// On for now (0.4.3), to find why a press on the real dial does nothing. Every line goes to
+// HubDeck's log and to debug.log next to the remembered places. No texts from the settings,
+// no messages, no names: only events, contexts, choices and counts.
+
+const DEBUG_FILE = path.join(STATE_DIR, "debug.log");
+const DEBUG_FILE_MAX = 1_000_000;
+
+function debugFile(line) {
+  try {
+    let size = 0;
+    try {
+      size = statSync(DEBUG_FILE).size;
+    } catch {
+      // no file yet
+    }
+    if (size > DEBUG_FILE_MAX) writeFileSync(DEBUG_FILE, "");
+    appendFileSync(DEBUG_FILE, `${new Date().toISOString()} ${line}\n`);
+  } catch {
+    // the folder cannot be written: HubDeck's log still has the line
+  }
+}
+
+function debug(message) {
+  debugFile(message);
+  log(`debug: ${message}`);
+}
+
+/** The dial's settings that are choices, not texts; of the texts only whether they are filled in. */
+function debugSettings(settings) {
+  const s = settings ?? {};
+  const choices = ["face", "turn", "press", "weatherturn", "weatherpress", "motion", "font", "units", "popup"].filter((k) => s[k] !== undefined).map((k) => `${k}=${String(s[k]).slice(0, 20)}`);
+  const texts = ["phone", "place", "city", "apps"].filter((k) => String(s[k] ?? "").trim()).map((k) => `${k}:set`);
+  const others = Object.keys(s).filter((k) => !["face", "turn", "press", "weatherturn", "weatherpress", "motion", "font", "units", "popup", "phone", "place", "city", "apps"].includes(k));
+  return [...choices, ...texts, ...(others.length ? [`other keys: ${others.join(",").slice(0, 80)}`] : [])].join(" ") || "none";
+}
+
+/** What a dial is doing, in one line. */
+function debugDial(context, settings) {
+  const d = dials.get(context);
+  if (!d) return "no state yet";
+  let weather = "";
+  if (FACES[d.face] === "weather") {
+    const w = weatherPeek(settings);
+    weather = ` weather=${w}`;
+  }
+  const id = resolve(settings);
+  const notes = dialNotes(id ? phone(id) : null, settings).length;
+  return `face=${FACES[d.face]} mode=${d.mode} index=${d.index} pick=${d.pick} view=${d.view.mode}/${d.view.hour} overlay=${d.overlay && d.overlay.until > Date.now() ? "yes" : "no"} messages=${notes} phone=${id ? "found" : "none"}${weather}`;
+}
+
+/** The weather face's situation, without starting a search or a download. */
+function weatherPeek(settings) {
+  const { name, where } = placeOf(settings);
+  if (!name && !where) return "no-place-typed";
+  if (where) return "place-with-coordinates";
+  const typed = name.toLowerCase();
+  if (picks[typed]) return "place-picked";
+  const s = searches.get(typed);
+  if (!s) return "not-searched";
+  if (s.loading) return "searching";
+  if (s.hits) return `choose-of-${s.hits.length}`;
+  return s.error ? "search-error" : "unknown";
+}
+
+for (const what of ["uncaughtException", "unhandledRejection"]) {
+  process.on(what, (e) => {
+    // as before, the plugin ends and HubDeck starts it again; now the reason is on record
+    debugFile(`${what}: ${e?.stack ?? e}`);
+    console.error(e);
+    process.exit(1);
+  });
+}
+
 const logged = new Set();
 /** Logs a problem the first time it happens, not on every refresh. */
 function logOnce(message) {
@@ -1019,6 +1127,7 @@ function logOnce(message) {
 
 ws.onopen = () => {
   send({ event: "register", plugin: pluginId, token });
+  debug(`started: version ${require("./manifest.json").version}, node ${process.version}, pid ${process.pid}`);
   startMonitor();
   refreshPhones();
   setInterval(refreshPhones, 60_000); // in case a change went unannounced
@@ -1031,6 +1140,10 @@ ws.onmessage = ({ data }) => {
   } catch {
     return; // not a message
   }
+  if (m?.event !== "state") {
+    const extra = [m?.ticks !== undefined ? `ticks=${m.ticks}` : "", m?.event === "error" ? `message=${String(m.message).slice(0, 200)}` : "", m?.action === "dial" ? `settings: ${debugSettings(m.settings)}` : ""].filter(Boolean).join(" ");
+    debug(`received ${m?.event} action=${m?.action} context=${m?.context}${extra ? ` ${extra}` : ""}`);
+  }
   switch (m?.event) {
     case "willAppear":
       controls.set(m.context, { action: m.action, settings: m.settings ?? {} });
@@ -1040,7 +1153,10 @@ ws.onmessage = ({ data }) => {
       }
       shown.delete(m.context);
       dialShown.delete(m.context);
-      if (m.action === "dial") dials.delete(m.context); // settings changed: start from its face
+      if (m.action === "dial") {
+        if (dials.has(m.context)) debug(`dial ${m.context}: willAppear forgets its state (was: ${debugDial(m.context, m.settings)})`);
+        dials.delete(m.context); // settings changed: start from its face
+      }
       render(m.context);
       break;
     case "willDisappear":
