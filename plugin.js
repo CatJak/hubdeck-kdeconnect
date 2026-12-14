@@ -129,6 +129,11 @@ async function loadNote(id, noteId, fresh = false) {
 
 /** "id/noteId" -> { timer, posted }: notifications that changed and are read in a moment. */
 const noteReads = new Map();
+/**
+ * Changed notifications are read one at a time, in the order they were announced: two read at
+ * once can be answered the other way round, and the one answered last would pass for the newest.
+ */
+let noteQueue = Promise.resolve();
 
 /**
  * A notification was posted or updated. An app that updates one many times a second (a download's
@@ -145,7 +150,7 @@ function noteChanged(id, noteId, posted) {
   noteReads.set(key, read);
   setTimeout(async () => {
     noteReads.delete(key);
-    await loadNote(id, noteId, read.posted);
+    await (noteQueue = noteQueue.then(() => loadNote(id, noteId, read.posted)));
     renderAll();
     if (read.posted && phone(id).notes.has(noteId)) dialsOnNew(id, noteId);
   }, 150);

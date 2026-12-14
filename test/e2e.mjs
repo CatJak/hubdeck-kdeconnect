@@ -26,13 +26,14 @@ const mock = spawn("python3", ["-I", join(here, "mock-kdeconnect.py")], { stdio:
 let mockOut = "";
 mock.stdout.on("data", (d) => (mockOut += d));
 const phone = (line) => mock.stdin.write(line + "\n");
+/** `what`: a text, or a function that gives it once the wait is over, to say how things are by then. */
 async function until(check, what, ms = 4000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (check()) return;
     await sleep(25);
   }
-  throw new Error(`timed out waiting for ${what}`);
+  throw new Error(`timed out waiting for ${typeof what === "function" ? what() : what}`);
 }
 await until(() => mockOut.includes("READY"), "the mock daemon");
 
@@ -139,7 +140,7 @@ const toHubDeck = (m) => socket.send(JSON.stringify(m));
 for (const [context, [action, settings]] of Object.entries(keys)) toHubDeck({ event: "willAppear", action, context, settings });
 const turn = (context, ticks) => toHubDeck({ event: "dialRotate", action: keys[context][0], context, settings: keys[context][1], ticks });
 const shows = (context, what, ...words) =>
-  until(() => words.every((w) => images[context]?.includes(w)), `${context} to show ${words.join(", ")} (${what}); it shows ${JSON.stringify((images[context] ?? "").match(/>[^<]+</g)?.map((s) => s.slice(1, -1)))}`);
+  until(() => words.every((w) => images[context]?.includes(w)), () => `${context} to show ${words.join(", ")} (${what}); it shows ${JSON.stringify((images[context] ?? "").match(/>[^<]+</g)?.map((s) => s.slice(1, -1)))}`);
 // A press as HubDeck 0.2.5 sends it to a plugin's action (engine/mod.rs, on_input): keyDown at the
 // push and keyUp at the release. On a control that also has a hold or a double press bound, the
 // push waits for the gesture and the release sends keyUp alone: the plugin never gets keyDown.
@@ -156,7 +157,7 @@ const pressTwice = async (context) => {
   await sleep(150);
   key("keyUp", context);
 };
-const title = (context, want, what) => until(() => titles[context] === want, `${context} to read ${JSON.stringify(want)} (${what}); it reads ${JSON.stringify(titles[context])}`);
+const title = (context, want, what) => until(() => titles[context] === want, () => `${context} to read ${JSON.stringify(want)} (${what}); it reads ${JSON.stringify(titles[context])}`);
 const called = (text) => until(() => mockOut.includes(`CALL ${text}`), `the daemon to get "${text}"`);
 
 // ---- pictures for the dial's background ----
