@@ -1,7 +1,7 @@
 {
   "id": "io.github.catjak.kdeconnect",
   "name": "KDE Connect",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "command": "node plugin.js",
   "permissions": [
     "processes",
@@ -536,6 +536,35 @@
               "White"
             ]
           ]
+        },
+        {
+          "key": "intensity",
+          "label": "Colour intensity",
+          "type": "select",
+          "default": "pastel",
+          "options": [
+            [
+              "pastel",
+              "Pastel"
+            ],
+            [
+              "light",
+              "Light"
+            ],
+            [
+              "vivid",
+              "Vivid"
+            ],
+            [
+              "bold",
+              "Bold"
+            ],
+            [
+              "deep",
+              "Deep"
+            ]
+          ],
+          "help": "White is the same at every intensity."
         },
         {
           "key": "background",

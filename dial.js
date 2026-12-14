@@ -38,17 +38,19 @@ function use(key) {
 
 const width = (s, px) => metrics.width(s, px, font);
 
-/** The colours the dial offers for its ring, badge and highlights. */
+/** How strong the dial's colour is, from the lightest to the darkest. */
+const INTENSITIES = ["pastel", "light", "vivid", "bold", "deep"];
+/** The colours the dial offers for its ring, badge and highlights, each at every intensity. */
 const COLORS = {
-  purple: "#c4b5fd",
-  blue: "#93c5fd",
-  teal: "#5eead4",
-  green: "#86efac",
-  amber: "#fcd34d",
-  orange: "#fdba74",
-  red: "#fca5a5",
-  pink: "#f9a8d4",
-  white: "#f2f0f7",
+  purple: ["#c4b5fd", "#a78bfa", "#8b5cf6", "#7c3aed", "#6d28d9"],
+  blue: ["#93c5fd", "#60a5fa", "#3b82f6", "#2563eb", "#1d4ed8"],
+  teal: ["#5eead4", "#2dd4bf", "#14b8a6", "#0d9488", "#0f766e"],
+  green: ["#86efac", "#34d399", "#10b981", "#059669", "#047857"],
+  amber: ["#fcd34d", "#fbbf24", "#f59e0b", "#d97706", "#b45309"],
+  orange: ["#fdba74", "#fb923c", "#ff6a00", "#ea580c", "#c2410c"],
+  red: ["#fca5a5", "#f87171", "#ef4444", "#dc2626", "#b91c1c"],
+  pink: ["#f9a8d4", "#f472b6", "#ec4899", "#db2777", "#be185d"],
+  white: ["#f2f0f7", "#f2f0f7", "#f2f0f7", "#f2f0f7", "#f2f0f7"],
 };
 /**
  * The backgrounds the dial offers, all dark so the light text reads on each: the gradient's top
@@ -62,17 +64,38 @@ const BACKGROUNDS = {
   forest: { top: "#12291f", bottom: "#08130e", track: "#2f4a3d", faint: "#20352b", muted: "#a3b8ad" },
   wine: { top: "#2b1420", bottom: "#140a10", track: "#4a2f3b", faint: "#36202b", muted: "#bba6b0" },
 };
-let ACCENT = COLORS.purple;
+const INK = "#14121a";
+// the dial's colour, the letters on a badge of that colour, and the colour for small words
+let [ACCENT, ACCENT_ON, ACCENT_WORDS] = [COLORS.purple[0], INK, COLORS.purple[0]];
+// red is the dial's colour: a low charge can't be told by a red ring
+let RED_DIAL = false;
 let { top: BG_TOP, bottom: BG_BOTTOM, track: TRACK, faint: TRACK_FAINT, muted: MUTED } = BACKGROUNDS.purple;
 
+/** How bright a colour ("#rrggbb") is, 0 to 1, and how far apart two are, 1 to 21 (as WCAG counts). */
+function brightness(hex) {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function contrast(a, b) {
+  const [light, dark] = [brightness(a), brightness(b)].sort((x, y) => y - x);
+  return (light + 0.05) / (dark + 0.05);
+}
+
 /**
- * Draw what follows as this dial's settings ask: its font, colour and background. Anything
- * unknown is the dial's own look.
+ * Draw what follows as this dial's settings ask: its font, colour, intensity and background.
+ * Anything unknown is the dial's own look.
  */
 function look(settings) {
   use(settings?.font);
-  ACCENT = Object.hasOwn(COLORS, settings?.color) ? COLORS[settings.color] : COLORS.purple;
+  const tones = Object.hasOwn(COLORS, settings?.color) ? COLORS[settings.color] : COLORS.purple;
+  const level = Math.max(0, INTENSITIES.indexOf(settings?.intensity));
   ({ top: BG_TOP, bottom: BG_BOTTOM, track: TRACK, faint: TRACK_FAINT, muted: MUTED } = Object.hasOwn(BACKGROUNDS, settings?.background) ? BACKGROUNDS[settings.background] : BACKGROUNDS.purple);
+  ACCENT = tones[level];
+  // white letters on a badge too dark for the dark ones
+  ACCENT_ON = contrast(ACCENT, "#ffffff") > contrast(ACCENT, INK) ? "#ffffff" : INK;
+  // small words in a colour too dim to read on this background take the nearest lighter one
+  ACCENT_WORDS = tones.slice(0, level + 1).findLast((tone) => contrast(tone, BG_TOP) >= 4.5) ?? tones[0];
+  RED_DIAL = tones === COLORS.red;
 }
 const FG = "#f2f0f7";
 const GOOD = "#86efac";
@@ -156,7 +179,7 @@ function badge(count) {
   if (!count) return "";
   const label = `${count} new`;
   const w = Math.round(width(label, 14)) + 22;
-  return `<rect x="${C - w / 2}" y="16" width="${w}" height="24" rx="12" fill="${ACCENT}"/>` + text(C, 33, 14, "#14121a", label);
+  return `<rect x="${C - w / 2}" y="16" width="${w}" height="24" rx="12" fill="${ACCENT}"/>` + text(C, 33, 14, ACCENT_ON, label);
 }
 
 /** A ring around the edge, filled to v (0..1). */
@@ -344,7 +367,7 @@ function weatherNote(why, { waiting = 0 } = {}) {
 
 /** Several places have the name typed: one of them, to turn through and pick with a press. */
 function places(typed, hit, index, count) {
-  let body = line(58, 14, ACCENT, "Which place?");
+  let body = line(58, 14, ACCENT_WORDS, "Which place?");
   body += line(108, 30, FG, hit.name, { min: 18, margin: 16 });
   body += line(134, 15, MUTED, hit.detail || typed, { min: 12, margin: 14 });
   body += position(index, count, 160);
@@ -364,11 +387,14 @@ function status(s, { waiting = 0 } = {}) {
   if (!s?.connected) return svg(badge(waiting) + line(118, 22, FG, s?.name || "Phone", { min: 15 }) + line(146, 16, MUTED, "Not connected"));
   const b = s.battery;
   const charge = b && b.charge >= 0 ? b.charge : null;
-  const color = charge === null ? TRACK : b.charging ? GOOD : charge <= (s.low ?? 20) ? BAD : ACCENT;
+  const low = charge !== null && !b.charging && charge <= (s.low ?? 20);
+  // a low charge turns the ring red; on a dial whose own colour is red it is said in words
+  const said = low && RED_DIAL;
+  const color = charge === null ? TRACK : b.charging ? GOOD : low && !said ? BAD : ACCENT;
   let body = ring(charge === null ? 0 : charge / 100, { color }) + badge(waiting);
   body += line(waiting ? 66 : 72, 15, MUTED, s.name, { min: 12, margin: 34 });
   body += text(C, 138, 50, FG, charge === null ? "?" : `${charge}%`);
-  body += text(C, 162, 15, charge !== null && b.charging ? GOOD : MUTED, charge === null ? "Battery unknown" : b.charging ? "Charging" : "Battery");
+  body += text(C, 162, 15, charge !== null && b.charging ? GOOD : said ? FG : MUTED, charge === null ? "Battery unknown" : b.charging ? "Charging" : said ? "Low battery" : "Battery");
   if (s.network) {
     const label = cut(s.network.type || "Signal", 14, 70);
     const lw = width(label, 14);
@@ -395,7 +421,7 @@ function message(note, index, count, { left, now } = {}) {
   // a short message sits in the middle, not at the top of an empty screen
   const spare = rows - wrap(note.text, 103, 16, rows, 20, 14).length;
   const down = Math.min(40, spare * 10);
-  body += line(46 + down, 14, ACCENT, [note.appName, age(note.at, now)].filter(Boolean).join(" · "), { min: 12, margin: 16 });
+  body += line(46 + down, 14, ACCENT_WORDS, [note.appName, age(note.at, now)].filter(Boolean).join(" · "), { min: 12, margin: 16 });
   body += line(76 + down, 22, FG, clean(note.title) || clean(note.appName), { min: 17, margin: 14 });
   body += paragraph(note.text, 103 + down, 16, "#dcd8e6", rows, 20, 14);
   body += position(index, count, 214);
@@ -432,4 +458,4 @@ function notice(s, title = "") {
   return svg(paragraph(s, y, 19, FG, 3, 25, 22));
 }
 
-module.exports = { use, look, FAMILIES, COLORS, BACKGROUNDS, clock, scene, weatherNote, places, status, message, call, value, notice, skyWord, age, clean, cut, room };
+module.exports = { use, look, FAMILIES, COLORS, INTENSITIES, BACKGROUNDS, clock, scene, weatherNote, places, status, message, call, value, notice, skyWord, age, clean, cut, room };

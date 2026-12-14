@@ -470,6 +470,83 @@ try {
     toHubDeck({ event: "willAppear", action: "dial", context: "knobs.6", settings: keys["knobs.6"][1] });
     await shows("knobs.6", "the dial's own background", "#1d1a2b");
   });
+  await step("dial: the colour's intensity is drawn, with letters that can be read on it", async () => {
+    keys["knobs.6"][1] = { face: "clock", color: "blue", intensity: "deep", background: "navy" };
+    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.6", settings: keys["knobs.6"][1] });
+    turn("knobs.6", 1);
+    await shows("knobs.6", "its volume ring, royal blue on navy", ">Volume<", 'stroke="#1d4ed8"', "#14213d");
+    assert.ok(!images["knobs.6"].includes("#93c5fd"), "nothing left in pastel blue");
+    // an intensity the dial does not know is pastel
+    keys["knobs.6"][1] = { face: "clock", color: "blue", intensity: "neon" };
+    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.6", settings: keys["knobs.6"][1] });
+    turn("knobs.6", 1);
+    await shows("knobs.6", "pastel blue", ">Volume<", 'stroke="#93c5fd"');
+    toHubDeck({ event: "willDisappear", action: "dial", context: "knobs.6" });
+    const draw = require(join(root, "dial.js"));
+    const params = manifest.actions.find((a) => a.id === "dial").params;
+    const offered = (key) => params.find((p) => p.key === key).options.map(([value]) => value);
+    assert.deepEqual(offered("color"), Object.keys(draw.COLORS), "the settings offer exactly the colours dial.js knows");
+    assert.deepEqual(offered("intensity"), draw.INTENSITIES, "and exactly its intensities");
+    assert.equal(params.find((p) => p.key === "intensity").default, draw.INTENSITIES[0], "pastel unless another is picked");
+    const pastels = { purple: "#c4b5fd", blue: "#93c5fd", teal: "#5eead4", green: "#86efac", amber: "#fcd34d", orange: "#fdba74", red: "#fca5a5", pink: "#f9a8d4", white: "#f2f0f7" };
+    assert.deepEqual(Object.fromEntries(Object.entries(draw.COLORS).map(([key, tones]) => [key, tones[0]])), pastels, "pastel is each colour as it was");
+    for (const tones of Object.values(draw.COLORS)) assert.ok(tones.length === draw.INTENSITIES.length && tones.every((tone) => /^#[0-9a-f]{6}$/.test(tone)), "a colour for every intensity");
+    // on every colour, intensity and background: the badge's letters and the small coloured words can be read
+    const brightness = (hex) => {
+      const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const contrast = (a, b) => (Math.max(brightness(a), brightness(b)) + 0.05) / (Math.min(brightness(a), brightness(b)) + 0.05);
+    const picture = (uri) => Buffer.from(uri.split(",")[1], "base64").toString();
+    const note = { appName: "Messages", title: "Mum", text: "Hi", at: 0 };
+    for (const color of Object.keys(draw.COLORS)) {
+      for (const [level, intensity] of draw.INTENSITIES.entries()) {
+        for (const [background, { top }] of Object.entries(draw.BACKGROUNDS)) {
+          const which = `${color}, ${intensity}, on ${background}`;
+          draw.look({ color, intensity, background });
+          const fill = draw.COLORS[color][level];
+          const clock = picture(draw.clock(new Date(), { waiting: 2 }));
+          assert.ok(clock.includes(`rx="12" fill="${fill}"`), `the badge in the colour picked (${which})`);
+          const letters = clock.match(/fill="(#[0-9a-f]{6})" text-anchor="middle">2 new</)[1];
+          assert.ok(contrast(letters, fill) >= contrast(letters === "#ffffff" ? "#14121a" : "#ffffff", fill), `the badge's letters the better of white and dark (${which})`);
+          assert.ok(contrast(letters, fill) >= 3, `the badge's letters can be read (${which}: ${contrast(letters, fill).toFixed(1)})`);
+          const words = picture(draw.message(note, 0, 1)).match(/fill="(#[0-9a-f]{6})" text-anchor="middle">Messages</)[1];
+          assert.ok(draw.COLORS[color].slice(0, level + 1).includes(words), `small words in the colour picked or a lighter one of it (${which})`);
+          assert.ok(contrast(words, top) >= 4.5, `small words can be read (${which}: ${contrast(words, top).toFixed(1)})`);
+        }
+      }
+    }
+    draw.look({ color: "red", intensity: "deep" });
+    assert.match(picture(draw.message(note, 0, 1)), /fill="#ef4444" text-anchor="middle">Messages</, "small words lighter than a deep red");
+    assert.match(picture(draw.clock(new Date(), { waiting: 2 })), /fill="#ffffff" text-anchor="middle">2 new</, "white letters on a deep red badge");
+    draw.look({});
+  });
+  await step("dial: a low charge is a red ring, or words on a dial whose colour is red", async () => {
+    // the charge is 12%, not charging, and the warning is below 20%
+    await shows("h2/dial", "a red ring on the purple dial", ">12%<", ">Battery<", 'stroke="#f87171" stroke-width="10" stroke-linecap');
+    assert.ok(!images["h2/dial"].includes("Low battery"));
+    for (const intensity of ["pastel", "light", "deep"]) {
+      keys["knobs.6"] = ["dial", { face: "status", color: "red", intensity }];
+      toHubDeck({ event: "willAppear", action: "dial", context: "knobs.6", settings: keys["knobs.6"][1] });
+      const red = { pastel: "#fca5a5", light: "#f87171", deep: "#b91c1c" }[intensity];
+      await shows("knobs.6", `the ring in the dial's own ${intensity} red, and the words`, ">12%<", ">Low battery<", `stroke="${red}" stroke-width="10" stroke-linecap`);
+      assert.match(images["knobs.6"], /fill="#f2f0f7" text-anchor="middle">Low battery</, "the words in white");
+    }
+    // not low: no words
+    keys["knobs.6"][1] = { face: "status", color: "red", intensity: "deep", low: 10 };
+    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.6", settings: keys["knobs.6"][1] });
+    await shows("knobs.6", "a charge that is not low", ">12%<", ">Battery<", 'stroke="#b91c1c" stroke-width="10" stroke-linecap');
+    // charging: green, as on any dial
+    keys["knobs.6"][1] = { face: "status", color: "red", intensity: "deep" };
+    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.6", settings: keys["knobs.6"][1] });
+    await shows("knobs.6", "low again", ">Low battery<");
+    phone("battery 12 1");
+    await shows("knobs.6", "charging", ">Charging<", 'stroke="#86efac" stroke-width="10" stroke-linecap');
+    phone("battery 12 0");
+    await shows("knobs.6", "unplugged", ">Low battery<");
+    await title("keys.1", "12%", "unplugged");
+    toHubDeck({ event: "willDisappear", action: "dial", context: "knobs.6" });
+  });
   await step("dial: a press sent as keyDown and keyUp counts once", async () => {
     keys["knobs.5"] = ["dial", { face: "status", press: "playpause" }];
     toHubDeck({ event: "willAppear", action: "dial", context: "knobs.5", settings: keys["knobs.5"][1] });

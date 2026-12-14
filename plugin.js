@@ -1081,9 +1081,9 @@ function debug(message) {
 /** The dial's settings that are choices, not texts; of the texts only whether they are filled in. */
 function debugSettings(settings) {
   const s = settings ?? {};
-  const choices = ["face", "turn", "press", "weatherturn", "weatherpress", "motion", "font", "color", "background", "units", "popup"].filter((k) => s[k] !== undefined).map((k) => `${k}=${String(s[k]).slice(0, 20)}`);
+  const choices = ["face", "turn", "press", "weatherturn", "weatherpress", "motion", "font", "color", "intensity", "background", "units", "popup"].filter((k) => s[k] !== undefined).map((k) => `${k}=${String(s[k]).slice(0, 20)}`);
   const texts = ["phone", "place", "city", "apps"].filter((k) => String(s[k] ?? "").trim()).map((k) => `${k}:set`);
-  const others = Object.keys(s).filter((k) => !["face", "turn", "press", "weatherturn", "weatherpress", "motion", "font", "color", "background", "units", "popup", "phone", "place", "city", "apps"].includes(k));
+  const others = Object.keys(s).filter((k) => !["face", "turn", "press", "weatherturn", "weatherpress", "motion", "font", "color", "intensity", "background", "units", "popup", "phone", "place", "city", "apps"].includes(k));
   return [...choices, ...texts, ...(others.length ? [`other keys: ${others.join(",").slice(0, 80)}`] : [])].join(" ") || "none";
 }
 

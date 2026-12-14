@@ -107,8 +107,15 @@ pick again, change what you typed. Adding the region or country narrows the list
   own.
 - **Colour**: the ring, the badge and the highlights in purple, blue, teal, green, amber, orange,
   red, pink or white.
+- **Colour intensity**: pastel, light, vivid, bold or deep. Pastel is the soft colour the dial
+  starts with; deep is the darkest, e.g. a deep red or a royal blue. White is the same at every
+  intensity. Small coloured words stay a little lighter where the colour picked would be too dim
+  to read.
 - **Background**: dark purple, black, graphite, navy, forest green or wine red. The weather's
   skies and the green call screen keep their own colours.
+- **Low charge**: on the phone face the ring turns red when the charge is below the level you
+  set. With red as the dial's colour that would not show, red on red, so the ring keeps its
+  colour and the face says "Low battery" instead.
 - **Motion**: the sky moves and the clock's ring counts seconds. Set it to still pictures if you
   prefer, or if it slows HubDeck down.
 
