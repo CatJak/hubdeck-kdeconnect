@@ -1,6 +1,6 @@
 # To test on the real deck
 
-Versions 0.4.0 to 0.4.3 have only run against the fakes (`npm test`, 59 checks). These need the real
+Versions 0.4.0 to 0.4.4 have only run against the fakes (`npm test`, 61 checks). These need the real
 HubDeck, dial and phone. Update first, then restart HubDeck:
 
 ```bash
@@ -10,11 +10,13 @@ git -C ~/.local/share/dev.hubdeck.app/plugins/kdeconnect pull
 If something fails, HubDeck's log has the plugin's lines (they start with `plugin
 io.github.catjak.kdeconnect:`); start HubDeck from a terminal to see them.
 
-## The debug log (0.4.3: do this first)
+## The press (0.4.4: do this first)
 
-0.4.3 fixes nothing; it writes down what the plugin receives. After the update and restart:
+Until 0.4.3 a press on the Phone dial did nothing when the dial also had a hold or a double press
+bound: HubDeck then sends the press as `keyUp` only. 0.4.4 takes that as the press. It has passed
+against the fakes only.
 
-1. Check the version is 0.4.3:
+1. Check the version is 0.4.4:
 
    ```bash
    grep '"version"' ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/manifest.json
@@ -24,22 +26,23 @@ io.github.catjak.kdeconnect:`); start HubDeck from a terminal to see them.
    ```bash
    rm -f ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/debug.log
    ```
-3. Quit HubDeck and start it again. Then, slowly, a few seconds apart:
-   - on the clock face: turn one click, then press once;
-   - on the weather face, in "Which place?": turn one click, then press once;
-   - wait ten seconds.
-4. Send all of it:
+3. Quit HubDeck and start it again.
+4. **Clock face, messages waiting:** press once. Expected: the newest message shows (the press
+   acts when you let go). Press again: it is dismissed, on the phone too.
+5. **Clock face, no messages:** press once. Expected: the next face.
+6. **Weather face, "Which place?":** turn to a place, press once. Expected: its weather.
+7. **Hold** the dial. Expected: what you bound to the hold happens, **and** the dial's press too.
+   That is a known limit (HubDeck sends the same thing for both), not a new fault.
+8. **Double press.** Expected: one press on the dial, not two.
 
-   ```bash
-   cat ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/debug.log
-   ```
+If a step fails, send the log:
 
-Expected: a `started: version 0.4.3` line, a `received willAppear` line for each key and the
-dial, and for each turn and press a `received dialRotate` / `received keyDown` line followed by
-`dial ...: turn` / `dial ...: press` lines. The log holds no message texts, names or cities.
+```bash
+cat ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/debug.log
+```
 
-If the file is missing or empty, the plugin did not start or cannot write there; HubDeck's log
-should have the same lines:
+Each press should have a `received keyUp` line and then `keyUp without keyDown: taken as the
+press`. The log holds no message texts, names or cities. If the file is missing:
 
 ```bash
 grep -h "io.github.catjak.kdeconnect" ~/.local/share/dev.hubdeck.app/logs/hubdeck*.log | tail -n 200
@@ -47,8 +50,7 @@ grep -h "io.github.catjak.kdeconnect" ~/.local/share/dev.hubdeck.app/logs/hubdec
 
 ## The dial
 
-**Known broken on the real deck at 0.4.2 (0.4.3 only adds the debug log):** a press does not show waiting messages or pick a
-place. See "Open bug" in `HANDOFF.md`; steps 3, 4 and 6 below cannot pass until it is fixed.
+Do "The press" above first: steps 3, 4 and 6 below need a working press.
 
 1. **Look.** Go through the faces. The text should be in HubDeck's font, centred, and not cut by
    the round edge. If letters run off the edge or lines are cut far too early, say which screen.

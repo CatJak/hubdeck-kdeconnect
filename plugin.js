@@ -1133,6 +1133,12 @@ ws.onopen = () => {
   setInterval(refreshPhones, 60_000); // in case a change went unannounced
 };
 
+/** Dials whose press came as a keyDown and whose keyUp is still to come. */
+const dialDown = new Set();
+/** context -> when a keyUp without a keyDown was last taken as the press. */
+const dialLoneUp = new Map();
+const LONE_UP_GUARD = 400; // HubDeck's double press is two presses within 300 ms
+
 ws.onmessage = ({ data }) => {
   let m;
   try {
@@ -1161,14 +1167,37 @@ ws.onmessage = ({ data }) => {
       break;
     case "willDisappear":
       controls.delete(m.context);
+      dialDown.delete(m.context);
+      dialLoneUp.delete(m.context);
       shown.delete(m.context);
       dialShown.delete(m.context);
       break;
     case "keyDown": {
       const control = { action: m.action, settings: m.settings ?? {} };
       controls.set(m.context, control);
-      if (m.action === "dial") dialPress(m.context, control);
-      else press(m.context, control);
+      if (m.action === "dial") {
+        dialDown.add(m.context);
+        dialPress(m.context, control);
+      } else press(m.context, control);
+      break;
+    }
+    case "keyUp": {
+      if (m.action !== "dial") break;
+      // the release of a press that was done at its keyDown
+      if (dialDown.delete(m.context)) break;
+      // A keyUp with no keyDown before it: HubDeck (0.2.5) sends a press this way when the control
+      // also has a hold or a double press bound. It is the press. The second release of a double
+      // press comes the same way, so one that follows closely is left out.
+      const now = Date.now();
+      if (now - (dialLoneUp.get(m.context) ?? 0) < LONE_UP_GUARD) {
+        debug(`dial ${m.context}: keyUp without keyDown again within ${LONE_UP_GUARD} ms: left out`);
+        break;
+      }
+      dialLoneUp.set(m.context, now);
+      debug(`dial ${m.context}: keyUp without keyDown: taken as the press`);
+      const control = { action: m.action, settings: m.settings ?? {} };
+      controls.set(m.context, control);
+      dialPress(m.context, control);
       break;
     }
     case "dialRotate": {

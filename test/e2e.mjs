@@ -129,7 +129,23 @@ for (const [context, [action, settings]] of Object.entries(keys)) toHubDeck({ ev
 const turn = (context, ticks) => toHubDeck({ event: "dialRotate", action: keys[context][0], context, settings: keys[context][1], ticks });
 const shows = (context, what, ...words) =>
   until(() => words.every((w) => images[context]?.includes(w)), `${context} to show ${words.join(", ")} (${what}); it shows ${JSON.stringify((images[context] ?? "").match(/>[^<]+</g)?.map((s) => s.slice(1, -1)))}`);
-const press = (context) => toHubDeck({ event: "keyDown", action: keys[context][0], context, settings: keys[context][1] });
+// A press as HubDeck 0.2.5 sends it to a plugin's action (engine/mod.rs, on_input): keyDown at the
+// push and keyUp at the release. On a control that also has a hold or a double press bound, the
+// push waits for the gesture and the release sends keyUp alone: the plugin never gets keyDown.
+// The owner's dial is such a control (his debug.log of 2026-12-14 has only keyUp).
+const withGestures = new Set(["h2/dial", "knobs.4"]);
+const key = (event, context) => toHubDeck({ event, action: keys[context][0], context, settings: keys[context][1] });
+const press = (context) => {
+  if (!withGestures.has(context)) key("keyDown", context);
+  key("keyUp", context);
+};
+/** A double press on a control with gestures: each release is a keyUp alone, 150 ms apart. */
+const doublePress = async (context) => {
+  assert.ok(withGestures.has(context));
+  key("keyUp", context);
+  await sleep(150);
+  key("keyUp", context);
+};
 const title = (context, want, what) => until(() => titles[context] === want, `${context} to read ${JSON.stringify(want)} (${what}); it reads ${JSON.stringify(titles[context])}`);
 const called = (text) => until(() => mockOut.includes(`CALL ${text}`), `the daemon to get "${text}"`);
 
@@ -352,6 +368,7 @@ try {
   });
   await step("dial: a press can refresh the weather", async () => {
     weatherAsked.lastForecast = "";
+    await sleep(450); // a new press, not the second half of a double press
     press("knobs.4");
     await until(() => weatherAsked.lastForecast.includes("latitude=39.8000"), "the weather to be asked for again");
   });
@@ -430,6 +447,26 @@ try {
     await until(() => !images["h2/dial"].includes("new<"), "the badge to go");
     press("h2/dial");
     await called("PlayPause");
+  });
+  await step("dial: a double press on a dial with gestures counts as one press", async () => {
+    await sleep(600); // past the guard after the press before
+    const count = () => mockOut.split("PlayPause").length - 1;
+    const before = count();
+    await doublePress("h2/dial");
+    await until(() => count() > before, "the press to arrive");
+    await sleep(400);
+    assert.equal(count(), before + 1, "one press, not two");
+  });
+  await step("dial: a press sent as keyDown and keyUp counts once", async () => {
+    keys["knobs.5"] = ["dial", { face: "status", press: "playpause" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.5", settings: keys["knobs.5"][1] });
+    await sleep(200);
+    const count = () => mockOut.split("PlayPause").length - 1;
+    const before = count();
+    press("knobs.5");
+    await until(() => count() > before, "the press to arrive");
+    await sleep(400);
+    assert.equal(count(), before + 1, "one press, not two");
   });
   await step("media: nothing playing", () => title("keys.8", "Nothing\nplaying", "start"));
   await step("media: shows the song, on while it plays", async () => {
