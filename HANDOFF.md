@@ -1,5 +1,34 @@
 # Handoff
 
+## Cause found in the owner's debug log (2026-12-14, version 0.4.3); fix not written yet
+
+**The plugin gets `keyUp` for every dial press and never `keyDown`.** In the owner's `debug.log`
+(00:31 to 00:33 UTC, clock and weather face) every press is one `received keyUp action=dial
+context=dial` line; turns arrive as `dialRotate` and work. The plugin acts on `keyDown` only, so a
+press does nothing: no messages, no place picked, no next face.
+
+Why HubDeck sends no `keyDown` (read in HubDeck 0.2.5, `engine/mod.rs` `on_input` and
+`engine/gestures.rs`, not run): with a **hold or double press bound on the control**, the press
+down is held back to wait for the gesture. The release of a plugin action then takes its own
+branch, which clears the waiting gesture (`gestures.press(.., false, .., Bound::default())`) and
+sends `keyUp`; the tap is never sent. Without a hold or double press bound, `keyDown` goes out at
+once. So the source says the owner's profile has `dial:hold` or `dial:double` bound.
+**Not confirmed yet**: the owner was asked to look (question 6 was never answered).
+
+Open choices, for the owner:
+- the plugin could take a `keyUp` that had no `keyDown` as the press. Then a hold or the second
+  press of a double press on the dial would also count as a press, because HubDeck sends the same
+  lone `keyUp` for them;
+- the bug is HubDeck's (a plugin action with a hold bound never gets its tap); a fix there is in
+  `on_input`, in the owner's own repo.
+
+The bench must send what HubDeck sends in that case (`keyUp` alone) and fail before the fix.
+
+Also in the log: `willAppear` comes on every settings edit and forgets the dial's state, as
+written; a place search ran on half-typed text (0 found, then 10).
+
+The earlier notes follow.
+
 ## Waiting for the owner's debug log (2026-12-14, version 0.4.3)
 
 0.4.3 only adds logging; it fixes nothing. The owner runs "The debug log" at the top of
