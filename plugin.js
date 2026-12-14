@@ -15,6 +15,9 @@ const { fileURLToPath } = require("node:url");
 const { Worker } = require("node:worker_threads");
 const draw = require("./dial.js");
 const pictures = require("./picture.js");
+const videos = require("./video.js");
+
+process.on("exit", () => videos.stop()); // an ffmpeg at work on a video does not outlive the plugin
 
 /** Where away mode, the picked weather places and the pictures' framing are remembered. */
 const STATE_DIR = process.env.KDC_STATE_DIR || __dirname;
@@ -904,7 +907,9 @@ async function playPause(context) {
 // zoomed or moved. A WebP goes to HubDeck as it is. A GIF that moves is read on that thread into
 // the dial's squares, each with how long the file shows it; a timer of its own (playMoving) puts
 // the next one on the dial when it is due. It is read again once it was zoomed or moved; until
-// then its first picture stands still, as any still picture would.
+// then its first picture stands still, as any still picture would. A video (video.js) is played
+// the same way: ffmpeg is run on it once and ends, and what it made of the video's first seconds
+// goes round as a GIF's pictures do.
 // How each picture was zoomed and moved with the dial is remembered in pictures.json.
 
 const PICTURES_FILE = path.join(STATE_DIR, "pictures.json");
@@ -934,7 +939,7 @@ try {
  * file -> { at, mtime, size, picture, why, loading, turned }: the files looked at, and why one is
  * not shown; `turned`: when the dial last zoomed or moved it. `picture`: { id, mime, data, width,
  * height } to go as it is, or { pixels, width, height, cuts } for one that was shrunk: its pixels,
- * and the squares cut out of it for the dial. A GIF that moves has `moving` too: { key, frames,
+ * and the squares cut out of it for the dial. A GIF that moves, or a video, has `moving` too: { key, frames,
  * lasts, at, until }: the framing its squares were cut for, the squares in the order they show
  * ({ id, mime, data }), how long each stays (ms), which one shows now and until when.
  */
@@ -1081,6 +1086,13 @@ function loadPicture(file, framing) {
   return job;
 }
 
+/** The same for a video, which ffmpeg reads: one at a time too, in its turn among the pictures. */
+function loadVideo(file, reader, framing, shown) {
+  const job = pictureQueue.then(() => videos.load(file, reader, framing, shown));
+  pictureQueue = job.catch(() => {});
+  return job;
+}
+
 /** Draw what follows as this dial's settings ask, its background picture included. */
 function dress(settings) {
   draw.look(settings, pictureOf(settings));
@@ -1089,7 +1101,13 @@ function dress(settings) {
 /** Reads the file if it is new or has changed. The plugin goes on meanwhile: a slow disk holds nothing up. */
 async function lookAtPicture(file, entry) {
   entry.loading = true;
-  let [picture, why, changed, note] = [null, "", true, ""];
+  let [picture, why, changed, note, video, remark] = [null, "", true, "", null, ""];
+  // a video's first picture shows while ffmpeg cuts its squares, which takes some seconds
+  const meanwhile = (pixels) => {
+    if (entry.picture) return; // what was there stays until the new one is whole
+    [entry.picture, entry.why] = [{ pixels, width: pixels.width, height: pixels.height, cuts: new Map(), id: ++pictureSerial }, ""];
+    for (const [context, control] of controls) if (control.action === "dial" && pictureFile(control.settings) === file) renderDial(context);
+  };
   const began = Date.now();
   try {
     if (!path.isAbsolute(file)) why = "needs its full path";
@@ -1097,25 +1115,29 @@ async function lookAtPicture(file, entry) {
       const s = await stat(file);
       if (s.mtimeMs === entry.mtime && s.size === entry.size && !toCutAnew(file, entry)) changed = false;
       else {
+        // a video may be any size: only its first seconds are read, and by ffmpeg
+        video = s.isFile() ? await videos.formatOf(file) : null;
         if (!s.isFile()) why = "is not a file";
-        else if (s.size > pictures.MAX_FILE) why = pictures.tooBig(s.size);
+        else if (!video && s.size > pictures.MAX_FILE) why = pictures.tooBig(s.size);
         else {
           let found;
           const framing = framingOf(file);
           try {
-            found = await loadPicture(file, framing);
+            found = video ? await loadVideo(file, video, framing, meanwhile) : await loadPicture(file, framing);
           } catch (e) {
             if (e?.file) throw e; // the file can't be read: said below
             // no thread to be had: as the file is, when it is small enough for that
             logOnce(`the dial's background picture can't be shrunk here: ${e.message}`);
             found = s.size > pictures.MAX_BYTES ? { why: pictures.tooBig(s.size, pictures.MAX_BYTES) } : pictures.read(await readFile(file));
           }
-          ({ picture = null, why = "", note = "" } = found);
+          ({ picture = null, why = "", note = "", remark = "" } = found);
           if (found.pixels) picture = { pixels: found.pixels, width: found.pixels.width, height: found.pixels.height, cuts: new Map() };
           if (found.pixels && found.moving) {
-            const { frames, lasts, cut } = found.moving;
-            picture.moving = { key: framingKey(framing), lasts, at: 0, until: 0, frames: frames.map((data) => ({ id: ++pictureSerial, mime: "image/png", data })) };
-            note = `moving: ${frames.length} pictures for ${lasts.reduce((sum, ms) => sum + ms, 0) / 1000} s${cut ? `, the file's first ${pictures.PLAYED / 1000} s` : ""}`;
+            const { frames, lasts, cut, mime = "image/png" } = found.moving;
+            picture.moving = { key: framingKey(framing), lasts, at: 0, until: 0, frames: frames.map((data) => ({ id: ++pictureSerial, mime, data })) };
+            note = `${video ? "a video, " : ""}moving: ${frames.length} pictures for ${lasts.reduce((sum, ms) => sum + ms, 0) / 1000} s${cut ? `, the file's first ${pictures.PLAYED / 1000} s` : ""}`;
+          } else if (found.pixels && video) {
+            note = `a video${note ? `; ${note}` : ""}`;
           }
         }
         [entry.mtime, entry.size] = [s.mtimeMs, s.size];
@@ -1129,10 +1151,11 @@ async function lookAtPicture(file, entry) {
   entry.loading = false;
   if (!changed || (!picture && !entry.picture && why === entry.why)) return;
   if (picture) picture.id = ++pictureSerial;
-  const said = entry.why;
-  [entry.picture, entry.why] = [picture, why];
+  const said = entry.why || entry.remark;
+  [entry.picture, entry.why, entry.remark] = [picture, why, remark];
+  why ||= remark; // said as a file that can't be used is, though the picture shows
   // what became of it, for the debug log: now, and again when the log is switched on later
-  entry.said = picture ? (picture.pixels ? `kept at ${picture.width}x${picture.height}${picture.moving ? `, ${note}` : ""}` : `${picture.mime} ${picture.width}x${picture.height}, as it is${note ? ` (${note})` : ""}`) : `not shown: it ${why}`;
+  entry.said = picture ? (picture.pixels ? `kept at ${picture.width}x${picture.height}${picture.moving || video ? `, ${note}` : ""}` : `${picture.mime} ${picture.width}x${picture.height}, as it is${note ? ` (${note})` : ""}`) : `not shown: it ${why}`;
   debug(`background picture: ${picture ? `read in ${Date.now() - began} ms, ${Math.ceil(entry.size / 1024)} KB, ` : ""}${entry.said}`);
   // pictures no dial names any more are let go: a shrunk one is a few megabytes
   for (const other of pictureFiles.keys()) {

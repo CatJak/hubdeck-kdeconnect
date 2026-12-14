@@ -1,7 +1,7 @@
 // End-to-end test: the plugin against a fake HubDeck (a WebSocket server) and a fake KDE Connect
 // daemon (test/mock-kdeconnect.py) on a private session bus. Run with `npm test`.
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, mkdtempSync, writeFileSync, unlinkSync } from "node:fs";
 import { deflateSync, inflateSync, crc32 } from "node:zlib";
 import { tmpdir } from "node:os";
@@ -116,7 +116,7 @@ wss.on("connection", (ws) => {
 const plugin = spawn("node", [join(root, "plugin.js")], {
   cwd: root,
   stdio: ["ignore", "inherit", "inherit"],
-  env: { ...process.env, HOME: scratch, PATH: `${join(here, "bin")}:${process.env.PATH}`, FAKE_CLI_LOG: cliLog, FAKE_LOGINCTL_LOG: join(scratch, "loginctl.log"), KDC_STATE_DIR: scratch, FAKE_WPCTL_STATE: join(scratch, "volume"), KDC_GEOCODING_URL: `${weatherBase}/search`, KDC_FORECAST_URL: `${weatherBase}/forecast`, KDC_MEMORY_EVERY: "2000", HUBDECK_PORT: String(port), HUBDECK_PLUGIN: "io.github.catjak.kdeconnect", HUBDECK_TOKEN: "secret" },
+  env: { ...process.env, HOME: scratch, PATH: `${join(here, "bin")}:${process.env.PATH}`, FAKE_CLI_LOG: cliLog, FAKE_LOGINCTL_LOG: join(scratch, "loginctl.log"), KDC_STATE_DIR: scratch, FAKE_WPCTL_STATE: join(scratch, "volume"), KDC_GEOCODING_URL: `${weatherBase}/search`, KDC_FORECAST_URL: `${weatherBase}/forecast`, KDC_MEMORY_EVERY: "2000", KDC_VIDEO_AT_MOST: "2500", HUBDECK_PORT: String(port), HUBDECK_PLUGIN: "io.github.catjak.kdeconnect", HUBDECK_TOKEN: "secret" },
 });
 await until(() => socket, "the plugin to register");
 
@@ -237,6 +237,40 @@ function gif(w, h, n, delay, { clear = false } = {}) {
   }
   return Buffer.concat([...parts, Buffer.from([0x3b])]);
 }
+/** Is there an ffmpeg here? The plugin plays a video with it, and the videos tried here are made with it. */
+const FFMPEG = spawnSync("ffmpeg", ["-version"]).status === 0;
+/** How ffmpeg is told to store a video: H.264 in an MP4 as HD video is (BT.709 colours), VP8 and VP9 in a WebM. */
+const H264 = ["-vf", "scale=out_color_matrix=bt709:out_range=tv", "-c:v", "libx264", "-crf", "8", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
+const VP8 = ["-c:v", "libvpx", "-crf", "4", "-b:v", "4M"];
+const VP9 = ["-c:v", "libvpx-vp9", "-crf", "12", "-b:v", "0"];
+/**
+ * A real video, w x h, of `n` pictures, `rate` of them a second, made with ffmpeg. Each is
+ * coloured as gif()'s are: in 16 steps each way, whose edges say where a pixel is even when the
+ * video's packing shifts the colours a little, with a blue that says which picture it is: 20
+ * for the first, 20 more for each next (`blue(i)` for another one). `stored`: see above; anything else ffmpeg
+ * is to be told comes before the file's name.
+ */
+const stepped = (at, of) => Math.round((255 * (Math.floor((at * 16) / of) + 0.5)) / 16);
+function video(name, w, h, n, rate, stored, { blue = (i) => 20 + 20 * i } = {}) {
+  const raw = Buffer.alloc(w * h * 3 * n);
+  for (let i = 0, o = 0; i < n; i++) {
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++, o += 3) [raw[o], raw[o + 1], raw[o + 2]] = [stepped(x, w), stepped(y, h), blue(i)];
+  }
+  const made = spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", `${w}x${h}`, "-r", String(rate), "-i", "pipe:0", ...stored, join(scratch, name)], { input: raw, maxBuffer: 1 << 28 });
+  assert.equal(made.status, 0, `ffmpeg made ${name}: ${made.stderr}`);
+  return join(scratch, name);
+}
+/** The pixels of a JPEG as the plugin has ffmpeg write it (240 x 240): [r, g, b] at (x, y). Read by the plugin's own jpeg.js. */
+function jpegPixelsOf(bytes) {
+  let [rows, size] = [null, null];
+  require("../jpeg.js").decode(bytes, ({ width, height }) => {
+    [rows, size] = [Buffer.alloc(width * height * 3), [width, height]];
+    let y = 0;
+    return (row, at = 0) => row.copy ? row.copy(rows, y++ * width * 3, at, at + width * 3) : rows.set(row.subarray(at, at + width * 3), y++ * width * 3);
+  });
+  assert.deepEqual(size, [240, 240], "the dial's square is 240 x 240");
+  return (x, y) => [...rows.subarray((y * 240 + x) * 3, (y * 240 + x) * 3 + 3)];
+}
 // 6 x 4, made with Pillow
 const WEBP = "UklGRjYAAABXRUJQVlA4ICoAAACQAQCdASoGAAQAAsBMJaACdLoAA5gA/ug4v8W0joVOr/5Z/75PfJwgAAA=";
 const file = (name, bytes) => {
@@ -313,6 +347,12 @@ const behind = (context) => {
       found = { ...found, fitted: true, at, x, y, width, height };
     }
   }
+  if (found?.kind === "jpeg" && found.x === 0 && found.y === 0 && found.width === 240 && found.height === 240 && m[2].length > 2000) {
+    // one of video()'s pictures, cut by ffmpeg for the plugin: coloured as gif()'s are, and its blue says which
+    const at = jpegPixelsOf(Buffer.from(m[2], "base64"));
+    const [[width, x], [height, y]] = [steps((i) => at(i, 120)[0]), steps((i) => at(120, i)[1])];
+    found = { ...found, fitted: true, at, x, y, width, height };
+  }
   [looked.image, looked.found] = [images[context], found];
   return found;
 };
@@ -326,7 +366,7 @@ const sits = (context, want, what) =>
 /** Which of gif()'s pictures the dial shows now (0 is the first), or -1: none. */
 const shownOf = (context) => {
   const at = behind(context)?.at;
-  return at ? Math.round((at(120, 120)[2] - 20) / 20) : -1;
+  return at ? Math.round((at(120, 120)[2] - 20) / 20) + 0 : -1; // + 0: a video's first picture, a shade under 20, is 0 and not -0
 };
 /** Each change of gif()'s picture on the dial for `ms`: [[when (ms from the start), which picture]]. */
 async function watch(context, ms) {
@@ -1000,6 +1040,186 @@ try {
     assert.ok(sitsNow("p3/dial", { width: 384 }), "still zoomed");
     settle("p3/dial", { adjust: "off", motion: "no" });
   });
+  if (!FFMPEG) console.log("SKIPPED: the steps that play a video (there is no ffmpeg here)");
+  else {
+    await step("an MP4 video plays behind the clock: ten pictures a second, round and round", async () => {
+      // eight pictures, ten a second: a round takes 0.8 s
+      const mp4 = video("moves.mp4", 160, 120, 8, 10, H264);
+      // what is behind the clock from now on: [its kind, how wide the whole picture sits]
+      const kinds = [];
+      watched["p3/dial"] = () => {
+        const now = behind("p3/dial");
+        if (now && (now.kind !== kinds.at(-1)?.[0] || Math.round(now.width) !== kinds.at(-1)?.[1])) kinds.push([now.kind, Math.round(now.width)]);
+      };
+      settle("p3/dial", { picture: mp4, motion: "yes", adjust: "off" });
+      // 160 x 120 fills 240 x 240 at 320 x 240, as a picture of that shape does; ffmpeg cut the squares, as JPEG files
+      await sits("p3/dial", { kind: "jpeg", fitted: true, x: -40, y: 0, width: 320, height: 240, dark: 0.5 }, "a video");
+      delete watched["p3/dial"];
+      // its first picture came first, cut here as a still picture is, while ffmpeg was cutting the squares
+      assert.deepEqual(kinds.slice(-2), [["png", 320], ["jpeg", 320]], `what the dial showed on the way: ${JSON.stringify(kinds)}`);
+      assert.match(images["p3/dial"], />\d\d:\d\d</, "the clock is drawn over it");
+      const changes = (await watch("p3/dial", 2300)).slice(1); // the first is what was already there
+      assert.ok(changes.length >= 17, `the picture changes: ${JSON.stringify(changes)}`);
+      for (let i = 1; i < changes.length; i++) assert.equal(changes[i][1], (changes[i - 1][1] + 1) % 8, `each picture in its turn: ${JSON.stringify(changes)}`);
+      const rounds = changes[16][0] - changes[0][0];
+      assert.ok(Math.abs(rounds - 1600) <= 70, `two rounds take 1.6 s (${rounds} ms): ${JSON.stringify(changes)}`);
+    });
+    await step("a WebM plays too; of a video with thirty pictures a second every third is shown; a video may be a big file", async () => {
+      settle("p3/dial", { picture: video("moves.webm", 160, 120, 6, 10, VP8) });
+      await sits("p3/dial", { kind: "jpeg", fitted: true, x: -40, y: 0, width: 320, height: 240 }, "a WebM");
+      let changes = (await watch("p3/dial", 1500)).slice(1);
+      assert.ok(changes.length >= 10 && changes.every((c, i) => !i || c[1] === (changes[i - 1][1] + 1) % 6), `each picture in its turn: ${JSON.stringify(changes)}`);
+      // twelve pictures in 0.4 s: the dial shows four in that time
+      settle("p3/dial", { picture: video("fast.webm", 120, 120, 12, 30, VP9) });
+      await until(() => sitsNow("p3/dial", { kind: "jpeg", width: 240 }) && shownOf("p3/dial") > 2, "the quick video", 5000);
+      changes = (await watch("p3/dial", 1500)).slice(1);
+      assert.ok(changes.length >= 9 && changes.every((c, i) => !i || c[1] === (changes[i - 1][1] + 3) % 12), `every third picture: ${JSON.stringify(changes)}`);
+      const rounds = changes[8][0] - changes[0][0];
+      assert.ok(Math.abs(rounds - 800) <= 70, `two rounds take 0.8 s (${rounds} ms): ${JSON.stringify(changes)}`);
+      // 26 MB, more than a picture may be: the same video with nothing after it (an MP4 "free" part)
+      const padding = Buffer.alloc(26 * 1024 * 1024);
+      padding.writeUInt32BE(padding.length, 0);
+      padding.write("free", 4, "latin1");
+      settle("p3/dial", { picture: file("big.mp4", Buffer.concat([readFileSync(join(scratch, "moves.mp4")), padding])) });
+      await sits("p3/dial", { kind: "jpeg", fitted: true, x: -40, y: 0, width: 320, height: 240 }, "a big video");
+      await until(() => shownOf("p3/dial") > 0, "the big video to move", 3000);
+    });
+    await step("with motion off a video stands still at its first picture; zoomed, it moves on where it was put", async () => {
+      settle("p3/dial", { picture: join(scratch, "moves.mp4"), motion: "no" });
+      await until(() => shownOf("p3/dial") === 0 && sitsNow("p3/dial", { kind: "jpeg", width: 320 }), "the first picture", 3000);
+      assert.deepEqual((await watch("p3/dial", 900)).slice(1), [], "nothing moves");
+      settle("p3/dial", { motion: "yes", adjust: "zoom" });
+      await until(() => shownOf("p3/dial") > 0, "the video to move again", 3000);
+      turn("p3/dial", 4);
+      await shows("p3/dial", "zoomed", "Zoom 120%");
+      // 320 x 240 at 120 %, not darkened, and the first picture: cut here, out of what ffmpeg gave of it
+      await sits("p3/dial", { kind: "png", x: -72, y: -24, width: 384, height: 288, dark: 0 }, "zoomed by four ticks");
+      assert.equal(shownOf("p3/dial"), 0, "the first picture while it is set up");
+      await until(() => shownOf("p3/dial") > 0 && sitsNow("p3/dial", { kind: "jpeg", x: -72, y: -24, width: 384, height: 288, dark: 0.5 }), () => `the zoomed video to move behind the clock; the dial has ${JSON.stringify(behind("p3/dial"))}`, 6000);
+      const changes = (await watch("p3/dial", 1300)).slice(1);
+      assert.ok(changes.length >= 8 && changes.every((c, i) => !i || c[1] === (changes[i - 1][1] + 1) % 8), `each picture in its turn: ${JSON.stringify(changes)}`);
+      assert.ok(sitsNow("p3/dial", { width: 384 }), "still zoomed");
+      settle("p3/dial", { adjust: "off", motion: "no" });
+    });
+    await step("a video: its colours are right, a long one is cut at 20 s, one picture is a still, one on its side stands upright", async () => {
+      const videos = require("../video.js");
+      const load = async (path, framing) => videos.load(path, await videos.formatOf(path), framing);
+      const ffmpeg = (args, input) => {
+        const ran = spawnSync("ffmpeg", ["-v", "error", ...args], { input, maxBuffer: 1 << 28 });
+        assert.equal(ran.status, 0, `ffmpeg ${args.join(" ")}: ${ran.stderr}`);
+        return ran.stdout;
+      };
+      const near = (got, want, by, what) => assert.ok(got.every((v, i) => Math.abs(v - want[i]) <= by), `${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
+      // what kind of file it is, by its first bytes
+      assert.deepEqual([await videos.formatOf(join(scratch, "moves.mp4")), await videos.formatOf(join(scratch, "moves.webm")), await videos.formatOf(join(scratch, "moves.gif"))], ["mov", "matroska", null]);
+      // a phone's HEIC photo starts as an MP4 does: it is no video
+      const starts = (kind) => Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from(kind), Buffer.alloc(16)]);
+      assert.deepEqual([videos.format(starts("ftypheic")), videos.format(starts("ftypavif")), videos.format(starts("ftypmp42")), videos.format(starts("ftypqt  ")), videos.format(Buffer.alloc(3))], [null, null, "mov", "mov", null]);
+
+      // strong colours, stored as HD video stores them (BT.709): read as SD video (BT.601), red and green would be up to 30 off
+      const bright = await load(video("bright.mp4", 160, 120, 3, 10, H264, { blue: (i) => 30 + 90 * i }));
+      assert.deepEqual([bright.pixels.width, bright.pixels.height, bright.pixels.channels, bright.moving.frames.length, bright.moving.lasts, bright.moving.mime, bright.moving.cut], [160, 120, 3, 3, [100, 100, 100], "image/jpeg", false]);
+      const first = (x, y) => [...bright.pixels.data.subarray((y * 160 + x) * 3, (y * 160 + x) * 3 + 3)];
+      for (const [x, y] of [[5, 4], [154, 4], [5, 116], [154, 116], [84, 64]]) near(first(x, y), [stepped(x, 160), stepped(y, 120), 30], 5, `the first picture's colour at ${x}, ${y}`);
+      bright.moving.frames.forEach((frame, i) => {
+        // the dial's square is the middle 120 of the 160 across, at twice the size
+        const at = jpegPixelsOf(Buffer.from(frame, "base64"));
+        for (const [x, y] of [[10, 8], [229, 8], [10, 232], [229, 232], [129, 128]]) near(at(x, y), [stepped(20 + x / 2, 160), stepped(y / 2, 120), 30 + 90 * i], 7, `the colour of square ${i} at ${x}, ${y}`);
+      });
+      // the squares as ffmpeg itself reads them back, not only as the plugin's own reader does
+      const all = Buffer.concat(bright.moving.frames.map((f) => Buffer.from(f, "base64")));
+      const back = ffmpeg(["-f", "mjpeg", "-i", "pipe:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"], all);
+      assert.equal(back.length, 3 * 240 * 240 * 3, "three whole squares of 240 x 240");
+      bright.moving.frames.forEach((frame, i) => {
+        const one = ffmpeg(["-f", "mjpeg", "-i", "pipe:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"], Buffer.from(frame, "base64"));
+        assert.ok(one.equals(back.subarray(i * 172800, (i + 1) * 172800)), `square ${i} is a whole JPEG file of its own`);
+        const at = jpegPixelsOf(Buffer.from(frame, "base64"));
+        for (const [x, y] of [[10, 8], [229, 8], [129, 128], [10, 232], [229, 232]]) near(at(x, y), [...one.subarray((y * 240 + x) * 3, (y * 240 + x) * 3 + 3)], 4, `square ${i} at ${x}, ${y}, read by both`);
+      });
+      assert.deepEqual(videos.jpegs(all).length, 3);
+      assert.deepEqual([videos.jpegs(all.subarray(0, all.length - 5)).length, videos.jpegs(all, 2).length, videos.jpegs(Buffer.from("no pictures")).length], [2, 2, 0], "a file cut short, more than wanted, none");
+
+      // 22 seconds: the first 20, in 200 pictures
+      const long = await load(video("long.mp4", 32, 32, 220, 10, H264, { blue: (i) => i }));
+      assert.deepEqual([long.moving.frames.length, long.moving.cut, long.moving.lasts.every((ms) => ms === 100)], [200, true, true], "the first 20 s of it");
+      near([jpegPixelsOf(Buffer.from(long.moving.frames[199], "base64"))(120, 120)[2]], [199], 6, "the last of them is the video's 200th picture");
+      // one picture: a still
+      const one = await load(video("one.mp4", 160, 120, 1, 10, H264));
+      assert.deepEqual([one.pixels?.width, one.pixels?.height, one.moving, one.why], [160, 120, undefined, undefined], "one picture: a still");
+      // a big one is kept no bigger than a picture is: its shorter side 960
+      const big = await load(video("big.webm", 2560, 1440, 2, 10, VP8));
+      assert.deepEqual([big.pixels.width, big.pixels.height, big.moving.frames.length], [1707, 960, 2], "2560 x 1440 is kept at 1707 x 960");
+      // filmed with the phone upright: stored on its side with a note to show it turned; ffmpeg turns it
+      ffmpeg(["-y", "-display_rotation", "90", "-i", join(scratch, "moves.mp4"), "-c", "copy", join(scratch, "turned.mp4")]);
+      const turned = await load(join(scratch, "turned.mp4"));
+      assert.deepEqual([turned.pixels.width, turned.pixels.height, turned.moving.frames.length], [120, 160, 8], "160 x 120 turned a quarter is 120 x 160");
+      const side = (x, y) => [...turned.pixels.data.subarray((y * 120 + x) * 3, (y * 120 + x) * 3 + 2)];
+      // red grew from left to right and green from top to bottom: now one of them runs down the picture and the other across
+      assert.ok(Math.abs(side(60, 155)[0] - side(60, 5)[0]) > 180 && Math.abs(side(115, 80)[1] - side(5, 80)[1]) > 180, `turned: ${JSON.stringify([side(60, 10), side(60, 150), side(10, 80), side(110, 80)])}`);
+      // pixels twice as wide as high: 80 x 120 of them show as 160 x 120
+      const wide = await load(video("wide.mp4", 80, 120, 2, 10, [...H264.slice(0, 1), `${H264[1]},setsar=2`, ...H264.slice(2)]));
+      assert.deepEqual([wide.pixels.width, wide.pixels.height], [160, 120], "pixels that are not square");
+      const across = jpegPixelsOf(Buffer.from(wide.moving.frames[0], "base64"));
+      // each of its pixels is two of the dial's across (as a 160 x 120 picture's are) and two down
+      near([across(9, 128)[0], across(229, 128)[0], across(129, 8)[1], across(129, 232)[1]], [stepped(20 + 9 / 2, 160), stepped(20 + 229 / 2, 160), stepped(4, 120), stepped(116, 120)], 7, "the dial shows the middle three quarters of it, as of any picture of that shape");
+      // a name ffmpeg could take for something else than a file
+      const odd = await load(file("-i odd %03d: 'name' \"x\".mp4", readFileSync(join(scratch, "moves.mp4"))));
+      assert.equal(odd.moving?.frames.length, 8, `a file with an odd name: ${JSON.stringify([odd.why, odd.note])}`);
+      // zoomed in all the way and moved as far right as it goes, which shows its left end: 30 of
+      // its pixels each way, at eight times the size, from 0 across and 45 down; and as far left
+      for (const [x, from] of [[100, 0], [-100, 130]]) {
+        const zoomed = jpegPixelsOf(Buffer.from((await load(join(scratch, "bright.mp4"), { zoom: 4, x, y: 0 })).moving.frames[0], "base64"));
+        near([zoomed(20, 124)[0], zoomed(220, 124)[0], zoomed(124, 20)[1], zoomed(124, 220)[1]], [stepped(from + 20 / 8, 160), stepped(from + 220 / 8, 160), stepped(45 + 20 / 8, 120), stepped(45 + 220 / 8, 120)], 7, `zoomed and moved to ${x}`);
+      }
+
+      // a WebM that breaks off: the pictures that are whole play; an MP4 that does is not read at all (what says how to read it is at its end)
+      const whole = readFileSync(join(scratch, "moves.webm"));
+      const short = await load(file("short.webm", whole.subarray(0, Math.round(whole.length * 0.6))));
+      assert.ok(short.moving?.frames.length >= 2 && short.moving.frames.length < 6, `a WebM cut short: ${JSON.stringify([short.why, short.note, short.moving?.frames.length])}`);
+      const mp4 = readFileSync(join(scratch, "moves.mp4"));
+      const broken = await load(file("short.mp4", mp4.subarray(0, Math.round(mp4.length * 0.6))));
+      assert.deepEqual([broken.why, broken.pixels, typeof broken.note], ["is a video ffmpeg can't read", undefined, "string"], "an MP4 cut short");
+      assert.ok(!broken.note.includes(scratch), `the note names no file: ${broken.note}`);
+
+      // on a computer without ffmpeg, and with one that never ends: said, and nothing is left running
+      const elsewhere = (path, limits) => {
+        const script = `const v = require(${JSON.stringify(join(root, "video.js"))}); Object.assign(v.limits, ${JSON.stringify(limits)}); v.load(${JSON.stringify(join(scratch, "moves.mp4"))}, "mov").then((got) => console.log(JSON.stringify({ ...got, pixels: got.pixels && [got.pixels.width, got.pixels.height] })));`;
+        const ran = spawnSync(process.execPath, ["-e", script], { env: { PATH: path }, encoding: "utf8" });
+        assert.equal(ran.status, 0, ran.stderr);
+        return JSON.parse(ran.stdout);
+      };
+      const empty = mkdtempSync(join(tmpdir(), "kdc-none-"));
+      assert.deepEqual(elsewhere(empty, {}), { why: "is a video; ffmpeg is needed to play it", note: "missing" });
+      writeFileSync(join(empty, "ffmpeg"), `#!/bin/sh\necho $$ > ${JSON.stringify(join(empty, "pid"))}\nexec sleep 60\n`, { mode: 0o755 });
+      const began = Date.now();
+      assert.deepEqual(elsewhere(`${empty}:/usr/bin:/bin`, { first: 400, squares: 400 }), { why: "took too long to read", note: "slow" });
+      assert.ok(Date.now() - began < 3000, "it was not waited for");
+      assert.ok(!existsSync(`/proc/${readFileSync(join(empty, "pid"), "utf8").trim()}`), "the ffmpeg that took too long was stopped");
+      // one that gives the first picture and then never ends: the video stands still, and why is said
+      writeFileSync(join(empty, "ffmpeg"), `#!/bin/sh\ncase "$*" in *mjpeg*) echo $$ > ${JSON.stringify(join(empty, "pid"))}; exec sleep 60;; esac\nPATH=/usr/bin:/bin exec ffmpeg "$@"\n`, { mode: 0o755 });
+      assert.deepEqual(elsewhere(`${empty}:/usr/bin:/bin`, { squares: 400 }), { pixels: [160, 120], note: "it stands still: slow", remark: "is a video that took too long to read: it stands still" });
+      assert.ok(!existsSync(`/proc/${readFileSync(join(empty, "pid"), "utf8").trim()}`), "that ffmpeg was stopped too");
+    });
+    await step("a video too heavy to read in time stands still at its first picture, and the dial says why", async () => {
+      // the bench's ffmpeg (test/bin) never ends cutting the squares of a video of this name; the bench has the plugin wait 2.5 s
+      settle("p3/dial", { picture: file("slow.mp4", readFileSync(join(scratch, "moves.mp4"))), motion: "yes" });
+      await sits("p3/dial", { kind: "png", x: -40, y: 0, width: 320, height: 240, dark: 0.5 }, "the first picture, meanwhile");
+      await shows("p3/dial", "a slow video", "The picture is a video", "took too long", "stands still");
+      // the notice goes; the first picture stays, and nothing moves
+      await until(() => sitsNow("p3/dial", { kind: "png", width: 320 }) && shownOf("p3/dial") === 0 && />\d\d:\d\d</.test(images["p3/dial"]), "the clock over the first picture again", 8000);
+      const kinds = new Set();
+      watched["p3/dial"] = () => kinds.add(`${behind("p3/dial")?.kind} ${shownOf("p3/dial")}`);
+      await sleep(4500); // long enough for the file to be looked at again: it is not read again
+      delete watched["p3/dial"];
+      assert.deepEqual([...kinds], ["png 0"], "it stands still, and is not said again");
+      assert.equal(spawnSync("pgrep", ["-f", "sleep 60"]).stdout.toString().trim(), "", "the ffmpeg that took too long was stopped");
+    });
+    await step("a file that only starts like a video is said, and not shown", async () => {
+      settle("p3/dial", { picture: file("not.mp4", Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom"), Buffer.alloc(4000, 7)])), motion: "yes" });
+      await shows("p3/dial", "no video", "The picture is a video", "ffmpeg can", "read");
+      await until(() => behind("p3/dial") === null, "no picture behind the clock");
+    });
+  }
   await step("a GIF: one picture is a still, see-through parts stay, a long one is cut at 20 s, a broken one is said", async () => {
     const pictures = require("../picture.js");
     const kind = (data) => Buffer.from(data, "base64")[25]; // a PNG's kind of pixels: 2 is RGB, 6 is RGBA

@@ -32,7 +32,7 @@ const KEPT_SIDE = DIAL * 4;
 const KEPT_PIXELS = 2_800_000;
 /** A GIF's whole screen is in memory while it is read: no more pixels than this. */
 const MAX_GIF_PIXELS = 8_000_000;
-/** A GIF that moves: the shortest any of the dial's pictures of it stays (ms), and how much of it is played. */
+/** A GIF that moves, or a video: the shortest any of the dial's pictures of it stays (ms), and how much of it is played. */
 const PACE = 100;
 const PLAYED = 20_000;
 
@@ -282,4 +282,4 @@ function dialCut(pixels, part) {
   return png.encode(cut(pixels, { x: part.x, y: part.y, width: part.size, height: part.size }, DIAL, DIAL));
 }
 
-module.exports = { read, load, shrunk, kind, dialCut, seen, paced, keptSize, tooBig, MAX_BYTES, MAX_PIXELS, MAX_FILE, MAX_READ_PIXELS, MAX_GIF_PIXELS, DIAL, PACE, PLAYED };
+module.exports = { read, load, shrunk, kind, dialCut, seen, paced, keptSize, tooBig, MAX_BYTES, MAX_PIXELS, MAX_FILE, MAX_READ_PIXELS, MAX_GIF_PIXELS, DIAL, PACE, PLAYED, KEPT_SIDE, KEPT_PIXELS };
