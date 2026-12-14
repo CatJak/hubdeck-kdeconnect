@@ -11,34 +11,13 @@ git -C ~/.local/share/dev.hubdeck.app/plugins/kdeconnect pull
 If something fails, HubDeck's log has the plugin's lines (they start with `plugin
 io.github.catjak.kdeconnect:`); start HubDeck from a terminal to see them.
 
-## The press (0.4.5: do this first)
+## The press: seen working at 0.4.5
 
-At 0.4.4 the press worked on the real dial, but quick presses counted only now and then: a second
-press within 0.4 s was left out on purpose, for double presses. 0.4.5 takes that out: every
-release of the dial is a press. Passed against the fakes only.
-
-1. Check the version is 0.4.5:
-
-   ```bash
-   grep '"version"' ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/manifest.json
-   ```
-2. Quit HubDeck and start it again.
-3. **Quick presses.** On the clock face with no messages, press five times quickly. Expected:
-   five faces on, so with three faces you end two after where you began. No press is lost.
-4. **Double press.** Expected: the dial takes it as two presses. If something is bound to the
-   double press in HubDeck, say whether it also runs; by HubDeck's code it should not.
-5. **Hold.** Expected: what you bound to the hold happens, **and** the dial's press too. A known
-   limit (HubDeck sends the same thing for both).
-
-If a step fails, send the end of the log:
-
-```bash
-tail -n 80 ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/debug.log
-```
+Press, quick presses, messages and the place picker work on the real dial. A double press bound
+on the dial does not run and cannot (`README.md`, "What it can't do"): take it off the dial in
+HubDeck. A hold also presses the dial.
 
 ## The dial
-
-Do "The press" above first: steps 3, 4 and 6 below need a working press.
 
 1. **Look.** Go through the faces. The text should be in HubDeck's font, centred, and not cut by
    the round edge. If letters run off the edge or lines are cut far too early, say which screen.

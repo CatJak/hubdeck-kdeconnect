@@ -85,6 +85,14 @@ The actions then appear under "What should it do?", in a group called **KDE Conn
   plugin can't add one, so the places are picked on the dial.
 - **Know exactly when a call ends.** KDE Connect doesn't announce answered or rejected calls. The
   key stops flashing when KDE Connect closes its call notification, or after a minute at the latest.
+- **A double press on the Phone dial.** Don't bind one there: it never runs. HubDeck (0.2.5)
+  tells a double press by remembering the first release, and for a plugin's action it forgets that
+  release as soon as it has passed it on (`on_input` in its `engine/mod.rs`, `engine/gestures.rs`).
+  The plugin only ever gets two separate releases, the same as two quick presses, so it cannot
+  tell a double press either: the dial takes it as two presses. Only a change in HubDeck can make
+  it work.
+- **A hold on the Phone dial** runs what you bound to it, and the dial's press as well: HubDeck
+  sends the plugin the same release for both.
 
 ## How it works
 

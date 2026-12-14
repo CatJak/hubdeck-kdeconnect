@@ -1,9 +1,12 @@
 # Handoff
 
-## The dial's press: works on the real deck since 0.4.4; 0.4.5 not yet seen there (2026-12-14)
+## The dial's press: works on the real deck, quick presses too, at 0.4.5 (2026-12-14)
 
-The owner at 0.4.4: "everything but the double press works". 0.4.5 takes out the 0.4 s guard
-(below); he has not run it yet.
+The owner at 0.4.5: quick presses all count; **a double press bound on the dial does not run**.
+That is what HubDeck's source said (below), now seen on the real deck. The plugin has nothing to
+switch off: the binding is in the owner's profiles, for him to take off the dial in HubDeck (two
+live profiles have `dial:hold` or `dial:double`). Why it cannot work is in `README.md`, "What it
+can't do".
 
 ### The cause
 
@@ -35,7 +38,8 @@ Known limits, agreed with the owner:
   real deck is not known (see below); the owner may take that binding off the dial.
 
 By the same reading of the source, a double press bound on a plugin's control can never fire in
-HubDeck 0.2.5 (the first release clears the state it needs). Not observed, only read.
+HubDeck 0.2.5 (the first release clears the state it needs). Seen by the owner at 0.4.5: it does
+not run.
 
 The proper fix is in HubDeck (`on_input`: a plugin action with gestures bound should get
 `keyDown` and `keyUp` for a real tap, nothing for a hold or double press). Not done; the owner
@@ -121,7 +125,8 @@ debug log, 0.4.4 the press that comes as a lone `keyUp`, 0.4.5 took out its 0.4 
 
 - Against the fakes only: everything in 0.4.0 to 0.4.5.
 - On the owner's PC: `debug.log` is written (0.4.3); turning works; the press did not (0.4.3);
-  at 0.4.4 the press works: messages, the place picker, the next face (the owner's word and his log).
+  at 0.4.4 the press works: messages, the place picker, the next face (the owner's word and his log);
+  at 0.4.5 quick presses all count (the owner's word).
 - Read in HubDeck's source (0.2.5), not run: the font of plugin pictures (and that a picture naming a system font gets it), the `openUrl` message,
   the `place` param falling back to text.
 - On real hardware, by the owner, at 0.3.1: all keys except the incoming-calls key.
@@ -129,8 +134,7 @@ debug log, 0.4.4 the press that comes as a lone `keyUp`, 0.4.5 took out its 0.4 
 
 ## Next
 
-1. The owner checks quick presses at 0.4.5 (`TESTING.md`, "The press"). Then the debug log
-   goes behind a switch or out. Then, if he wants it, the fix in HubDeck.
+1. The debug log goes behind a switch or out (the press is seen working). Then, if he wants it, the fix in HubDeck.
 2. The owner runs `TESTING.md` on the real deck.
 - Still open: a proper README and which documentation to delete; features that might fit (run a
   phone command, send a link or file, an LED for low battery or a call, a ping key).
