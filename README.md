@@ -11,6 +11,7 @@ reader.
 
 - [Install](#install)
 - [What you need](#what-you-need)
+- [Tested on](#tested-on)
 - [The keys](#the-keys)
 - [The Phone dial](#the-phone-dial)
 - [Limits](#limits)
@@ -49,6 +50,34 @@ git -C ~/.local/share/dev.hubdeck.app/plugins/kdeconnect pull
   `loginctl` is only used by away mode, to lock the screen.
 - **PipeWire's `wpctl`**, for the dial's computer volume.
 - **Internet access**, for the dial's weather only.
+
+## Tested on
+
+The plugin has been tested on one computer only: Fedora 45 with KDE Plasma 6.8.4, HubDeck 0.2.5
+and ffmpeg 9.0.2. No other distribution, desktop or HubDeck version has been tried.
+
+The plugin's own tests (`npm test`) run it against stand-ins for HubDeck and KDE Connect. They
+show that the plugin does what it is meant to do, not that it works on your system.
+
+### A video behind the clock for 90 minutes (0.8.0)
+
+A 22-second MP4 of 1280 x 720 played behind the clock for 90 minutes on that computer. The
+figures are from the debug log's `memory:` lines.
+
+| | After 10 minutes | After 90 minutes |
+| --- | --- | --- |
+| The plugin's memory | 141 MB | 145 MB |
+| HubDeck's own memory | 351 MB | 352 MB |
+| The other programs HubDeck started | 810 MB | 821 MB |
+| The plugin's share of a processor core | 1.0% | 1.1% |
+| HubDeck's share of a processor core | 9.9% | 3.0% |
+
+- ffmpeg read the video in about 2 seconds.
+- About 6,200 pictures went to HubDeck every ten minutes, about 33 KB each.
+- HubDeck's processor share was about 10% for the first hour and 3 to 4% after; why it fell is
+  not known.
+- Not known: what the other programs HubDeck started are, and whether a video adds to their
+  memory. No run longer than 90 minutes has been measured.
 
 ## The keys
 
