@@ -12,6 +12,9 @@ io.github.catjak.kdeconnect:`); start HubDeck from a terminal to see them.
 
 ## The dial
 
+**Known broken on the real deck at 0.4.2:** a press does not show waiting messages or pick a
+place. See "Open bug" in `HANDOFF.md`; steps 3, 4 and 6 below cannot pass until it is fixed.
+
 1. **Look.** Go through the faces. The text should be in HubDeck's font, centred, and not cut by
    the round edge. If letters run off the edge or lines are cut far too early, say which screen.
    Then set the dial's **Font** to each of the six others (Noto Sans, Liberation Sans, Noto
