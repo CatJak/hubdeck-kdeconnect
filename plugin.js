@@ -7,7 +7,7 @@
 "use strict";
 
 const { execFile, spawn } = require("node:child_process");
-const { appendFileSync, readFileSync, statSync, writeFileSync } = require("node:fs");
+const { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } = require("node:fs");
 const path = require("node:path");
 const draw = require("./dial.js");
 
@@ -671,11 +671,11 @@ function dialsOnMissed(id, who) {
 const around = (i, n) => ((i % n) + n) % n;
 
 async function dialTurn(context, control, ticks) {
-  debug(`dial ${context}: turn ${ticks}, before: ${debugDial(context, control.settings)}`);
+  if (DEBUG) debug(`dial ${context}: turn ${ticks}, before: ${debugDial(context, control.settings)}`);
   try {
     await dialTurned(context, control, ticks);
   } finally {
-    debug(`dial ${context}: turn done, after: ${debugDial(context, control.settings)}`);
+    if (DEBUG) debug(`dial ${context}: turn done, after: ${debugDial(context, control.settings)}`);
   }
 }
 
@@ -757,11 +757,11 @@ function weatherPress(context, d, settings) {
 }
 
 async function dialPress(context, control) {
-  debug(`dial ${context}: press, before: ${debugDial(context, control.settings)}`);
+  if (DEBUG) debug(`dial ${context}: press, before: ${debugDial(context, control.settings)}`);
   try {
     await dialPressed(context, control);
   } finally {
-    debug(`dial ${context}: press done, after: ${debugDial(context, control.settings)}`);
+    if (DEBUG) debug(`dial ${context}: press done, after: ${debugDial(context, control.settings)}`);
   }
 }
 
@@ -1043,14 +1043,16 @@ function log(message) {
 }
 
 // ---------- debug log: what HubDeck sends and what the dial does with it ----------
-// On for now (0.4.3), to find why a press on the real dial does nothing. Every line goes to
-// HubDeck's log and to debug.log next to the remembered places. No texts from the settings,
-// no messages, no names: only events, contexts, choices and counts.
+// Off unless a file named `debug` is in the plugin's folder (or KDC_DEBUG=1) when the plugin
+// starts. Every line goes to HubDeck's log and to debug.log next to the remembered places. No
+// texts from the settings, no messages, no names: only events, contexts, choices and counts.
 
+const DEBUG = process.env.KDC_DEBUG === "1" || existsSync(path.join(STATE_DIR, "debug"));
 const DEBUG_FILE = path.join(STATE_DIR, "debug.log");
 const DEBUG_FILE_MAX = 1_000_000;
 
 function debugFile(line) {
+  if (!DEBUG) return;
   try {
     let size = 0;
     try {
@@ -1066,6 +1068,7 @@ function debugFile(line) {
 }
 
 function debug(message) {
+  if (!DEBUG) return;
   debugFile(message);
   log(`debug: ${message}`);
 }
@@ -1107,9 +1110,9 @@ function weatherPeek(settings) {
   return s.error ? "search-error" : "unknown";
 }
 
-for (const what of ["uncaughtException", "unhandledRejection"]) {
+for (const what of DEBUG ? ["uncaughtException", "unhandledRejection"] : []) {
   process.on(what, (e) => {
-    // as before, the plugin ends and HubDeck starts it again; now the reason is on record
+    // the plugin ends as it would without this, and HubDeck starts it again; the reason is on record
     debugFile(`${what}: ${e?.stack ?? e}`);
     console.error(e);
     process.exit(1);
@@ -1143,7 +1146,7 @@ ws.onmessage = ({ data }) => {
   } catch {
     return; // not a message
   }
-  if (m?.event !== "state") {
+  if (DEBUG && m?.event !== "state") {
     const extra = [m?.ticks !== undefined ? `ticks=${m.ticks}` : "", m?.event === "error" ? `message=${String(m.message).slice(0, 200)}` : "", m?.action === "dial" ? `settings: ${debugSettings(m.settings)}` : ""].filter(Boolean).join(" ");
     debug(`received ${m?.event} action=${m?.action} context=${m?.context}${extra ? ` ${extra}` : ""}`);
   }
@@ -1157,7 +1160,7 @@ ws.onmessage = ({ data }) => {
       shown.delete(m.context);
       dialShown.delete(m.context);
       if (m.action === "dial") {
-        if (dials.has(m.context)) debug(`dial ${m.context}: willAppear forgets its state (was: ${debugDial(m.context, m.settings)})`);
+        if (DEBUG && dials.has(m.context)) debug(`dial ${m.context}: willAppear forgets its state (was: ${debugDial(m.context, m.settings)})`);
         dials.delete(m.context); // settings changed: start from its face
       }
       render(m.context);

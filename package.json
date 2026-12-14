@@ -1,6 +1,6 @@
 {
   "name": "hubdeck-kdeconnect",
-  "version": "0.4.5",
+  "version": "0.5.0",
   "description": "HubDeck plugin for KDE Connect",
   "scripts": {
     "test": "dbus-run-session -- node test/e2e.mjs"

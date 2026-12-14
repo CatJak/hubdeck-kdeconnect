@@ -2,7 +2,7 @@
 // daemon (test/mock-kdeconnect.py) on a private session bus. Run with `npm test`.
 
 import { spawn } from "node:child_process";
-import { readFileSync, mkdtempSync } from "node:fs";
+import { existsSync, readFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -132,7 +132,6 @@ const shows = (context, what, ...words) =>
 // A press as HubDeck 0.2.5 sends it to a plugin's action (engine/mod.rs, on_input): keyDown at the
 // push and keyUp at the release. On a control that also has a hold or a double press bound, the
 // push waits for the gesture and the release sends keyUp alone: the plugin never gets keyDown.
-// The owner's dial is such a control (his debug.log of 2026-12-14 has only keyUp).
 const withGestures = new Set(["h2/dial", "knobs.4"]);
 const key = (event, context) => toHubDeck({ event, action: keys[context][0], context, settings: keys[context][1] });
 const press = (context) => {
@@ -525,6 +524,9 @@ try {
   await step("KDE Connect restarting is noticed at once", async () => {
     mock.kill();
     await title("keys.1", "Phone\noffline", "daemon gone");
+  });
+  await step("the debug log is written only when it is switched on", () => {
+    assert.equal(existsSync(join(scratch, "debug.log")), process.env.KDC_DEBUG === "1");
   });
   console.log(`\nall ${passed} passed`);
 } catch (e) {
