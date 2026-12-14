@@ -1135,9 +1135,6 @@ ws.onopen = () => {
 
 /** Dials whose press came as a keyDown and whose keyUp is still to come. */
 const dialDown = new Set();
-/** context -> when a keyUp without a keyDown was last taken as the press. */
-const dialLoneUp = new Map();
-const LONE_UP_GUARD = 400; // HubDeck's double press is two presses within 300 ms
 
 ws.onmessage = ({ data }) => {
   let m;
@@ -1168,7 +1165,6 @@ ws.onmessage = ({ data }) => {
     case "willDisappear":
       controls.delete(m.context);
       dialDown.delete(m.context);
-      dialLoneUp.delete(m.context);
       shown.delete(m.context);
       dialShown.delete(m.context);
       break;
@@ -1186,14 +1182,8 @@ ws.onmessage = ({ data }) => {
       // the release of a press that was done at its keyDown
       if (dialDown.delete(m.context)) break;
       // A keyUp with no keyDown before it: HubDeck (0.2.5) sends a press this way when the control
-      // also has a hold or a double press bound. It is the press. The second release of a double
-      // press comes the same way, so one that follows closely is left out.
-      const now = Date.now();
-      if (now - (dialLoneUp.get(m.context) ?? 0) < LONE_UP_GUARD) {
-        debug(`dial ${m.context}: keyUp without keyDown again within ${LONE_UP_GUARD} ms: left out`);
-        break;
-      }
-      dialLoneUp.set(m.context, now);
+      // also has a hold or a double press bound. It is the press, every time: quick presses in
+      // a row all count (leaving out a close second one made them count now and then).
       debug(`dial ${m.context}: keyUp without keyDown: taken as the press`);
       const control = { action: m.action, settings: m.settings ?? {} };
       controls.set(m.context, control);

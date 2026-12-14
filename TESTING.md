@@ -1,6 +1,7 @@
 # To test on the real deck
 
-Versions 0.4.0 to 0.4.4 have only run against the fakes (`npm test`, 61 checks). These need the real
+Of 0.4.0 to 0.4.5 only the dial's press and turn have been seen on the real deck (at 0.4.4); the
+rest has only run against the fakes (`npm test`, 61 checks). These need the real
 HubDeck, dial and phone. Update first, then restart HubDeck:
 
 ```bash
@@ -10,42 +11,29 @@ git -C ~/.local/share/dev.hubdeck.app/plugins/kdeconnect pull
 If something fails, HubDeck's log has the plugin's lines (they start with `plugin
 io.github.catjak.kdeconnect:`); start HubDeck from a terminal to see them.
 
-## The press (0.4.4: do this first)
+## The press (0.4.5: do this first)
 
-Until 0.4.3 a press on the Phone dial did nothing when the dial also had a hold or a double press
-bound: HubDeck then sends the press as `keyUp` only. 0.4.4 takes that as the press. It has passed
-against the fakes only.
+At 0.4.4 the press worked on the real dial, but quick presses counted only now and then: a second
+press within 0.4 s was left out on purpose, for double presses. 0.4.5 takes that out: every
+release of the dial is a press. Passed against the fakes only.
 
-1. Check the version is 0.4.4:
+1. Check the version is 0.4.5:
 
    ```bash
    grep '"version"' ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/manifest.json
    ```
-2. Start with an empty log:
+2. Quit HubDeck and start it again.
+3. **Quick presses.** On the clock face with no messages, press five times quickly. Expected:
+   five faces on, so with three faces you end two after where you began. No press is lost.
+4. **Double press.** Expected: the dial takes it as two presses. If something is bound to the
+   double press in HubDeck, say whether it also runs; by HubDeck's code it should not.
+5. **Hold.** Expected: what you bound to the hold happens, **and** the dial's press too. A known
+   limit (HubDeck sends the same thing for both).
 
-   ```bash
-   rm -f ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/debug.log
-   ```
-3. Quit HubDeck and start it again.
-4. **Clock face, messages waiting:** press once. Expected: the newest message shows (the press
-   acts when you let go). Press again: it is dismissed, on the phone too.
-5. **Clock face, no messages:** press once. Expected: the next face.
-6. **Weather face, "Which place?":** turn to a place, press once. Expected: its weather.
-7. **Hold** the dial. Expected: what you bound to the hold happens, **and** the dial's press too.
-   That is a known limit (HubDeck sends the same thing for both), not a new fault.
-8. **Double press.** Expected: one press on the dial, not two.
-
-If a step fails, send the log:
+If a step fails, send the end of the log:
 
 ```bash
-cat ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/debug.log
-```
-
-Each press should have a `received keyUp` line and then `keyUp without keyDown: taken as the
-press`. The log holds no message texts, names or cities. If the file is missing:
-
-```bash
-grep -h "io.github.catjak.kdeconnect" ~/.local/share/dev.hubdeck.app/logs/hubdeck*.log | tail -n 200
+tail -n 80 ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/debug.log
 ```
 
 ## The dial

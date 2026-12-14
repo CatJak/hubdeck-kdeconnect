@@ -139,8 +139,8 @@ const press = (context) => {
   if (!withGestures.has(context)) key("keyDown", context);
   key("keyUp", context);
 };
-/** A double press on a control with gestures: each release is a keyUp alone, 150 ms apart. */
-const doublePress = async (context) => {
+/** Two quick presses on a control with gestures: each release is a keyUp alone, 150 ms apart. */
+const pressTwice = async (context) => {
   assert.ok(withGestures.has(context));
   key("keyUp", context);
   await sleep(150);
@@ -368,7 +368,6 @@ try {
   });
   await step("dial: a press can refresh the weather", async () => {
     weatherAsked.lastForecast = "";
-    await sleep(450); // a new press, not the second half of a double press
     press("knobs.4");
     await until(() => weatherAsked.lastForecast.includes("latitude=39.8000"), "the weather to be asked for again");
   });
@@ -448,14 +447,13 @@ try {
     press("h2/dial");
     await called("PlayPause");
   });
-  await step("dial: a double press on a dial with gestures counts as one press", async () => {
-    await sleep(600); // past the guard after the press before
+  await step("dial: two quick presses on a dial with gestures are two presses", async () => {
     const count = () => mockOut.split("PlayPause").length - 1;
     const before = count();
-    await doublePress("h2/dial");
-    await until(() => count() > before, "the press to arrive");
+    await pressTwice("h2/dial");
+    await until(() => count() >= before + 2, "both presses to arrive");
     await sleep(400);
-    assert.equal(count(), before + 1, "one press, not two");
+    assert.equal(count(), before + 2, "two presses, no more");
   });
   await step("dial: a press sent as keyDown and keyUp counts once", async () => {
     keys["knobs.5"] = ["dial", { face: "status", press: "playpause" }];

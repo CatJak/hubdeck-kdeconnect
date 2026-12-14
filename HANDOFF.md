@@ -1,6 +1,9 @@
 # Handoff
 
-## The dial's press: fixed in 0.4.4 against the fakes, not yet seen on the real deck (2026-12-14)
+## The dial's press: works on the real deck since 0.4.4; 0.4.5 not yet seen there (2026-12-14)
+
+The owner at 0.4.4: "everything but the double press works". 0.4.5 takes out the 0.4 s guard
+(below); he has not run it yet.
 
 ### The cause
 
@@ -17,14 +20,19 @@ The owner's two live profiles do have `dial:hold` or `dial:double` (his grep, 20
 ### The fix (plugin.js, `ws.onmessage`)
 
 On the Phone dial only: a `keyUp` with no `keyDown` before it is the press. A `keyDown` still
-acts at once and its `keyUp` is then ignored. A second lone `keyUp` within 400 ms
-(`LONE_UP_GUARD`) is left out, so a double press is one press.
+acts at once and its `keyUp` is then ignored.
+
+0.4.4 also left out a second lone `keyUp` within 400 ms, to make a double press one press. On
+the real dial that made quick presses count now and then (the owner's `debug.log`, 01:50 UTC:
+releases 303 ms apart left out, 489 ms apart taken). 0.4.5 has no guard: every release is a
+press. The owner's idea ("disable it"); a double press on this dial is two presses.
 
 Known limits, agreed with the owner:
 - the press acts at the release, not at the push;
 - a **hold** also ends in a lone `keyUp`, so it runs the hold's binding and then the dial's press
   too. The plugin cannot tell: it never sees the push;
-- two deliberate presses less than 0.4 s apart count as one.
+- a double press is two presses of the dial. Whether the double press's own binding runs on the
+  real deck is not known (see below); the owner may take that binding off the dial.
 
 By the same reading of the source, a double press bound on a plugin's control can never fire in
 HubDeck 0.2.5 (the first release clears the state it needs). Not observed, only read.
@@ -38,8 +46,8 @@ has to ask for it. With it, the plugin's workaround still behaves.
 `test/e2e.mjs`: `press()` now sends what HubDeck sends: `keyDown` and `keyUp`, or `keyUp` alone
 for the controls in `withGestures` (`h2/dial`, `knobs.4`). With that and 0.4.3's plugin the bench
 failed at "dial: a name several places have is picked on the dial", stuck on "Which place?", the
-owner's symptom. Two steps are new: a double press counts once; a `keyDown`+`keyUp` press counts
-once. 61 checks.
+owner's symptom. Two steps are new: two quick presses as lone `keyUp`s are two presses (fails on
+0.4.4's guard); a `keyDown`+`keyUp` press counts once. 61 checks.
 
 One step fails now and then, also at 0.4.3 (1 run in 8 here): "timed out waiting for keys.4 to
 read "2\nMessages: Bob"". Timing in the bench or in the notification reading: not looked into.
@@ -85,8 +93,8 @@ git -C ~/.local/share/dev.hubdeck.app/plugins/kdeconnect checkout main
 
 ## State
 
-Version 0.4.4, committed on `main`. `npm test`: 61 checks pass against the fakes. 0.4.3 added the
-debug log, 0.4.4 the press that comes as a lone `keyUp`.
+Version 0.4.5, committed on `main`. `npm test`: 61 checks pass against the fakes. 0.4.3 added the
+debug log, 0.4.4 the press that comes as a lone `keyUp`, 0.4.5 took out its 0.4 s guard.
 
 0.4.0 redesigned the Phone dial:
 
@@ -111,8 +119,9 @@ debug log, 0.4.4 the press that comes as a lone `keyUp`.
 
 ## Verified, and how
 
-- Against the fakes only: everything in 0.4.0 to 0.4.4, the press fix included.
-- On the owner's PC: `debug.log` is written (0.4.3); turning works; the press did not (0.4.3).
+- Against the fakes only: everything in 0.4.0 to 0.4.5.
+- On the owner's PC: `debug.log` is written (0.4.3); turning works; the press did not (0.4.3);
+  at 0.4.4 the press works: messages, the place picker, the next face (the owner's word and his log).
 - Read in HubDeck's source (0.2.5), not run: the font of plugin pictures (and that a picture naming a system font gets it), the `openUrl` message,
   the `place` param falling back to text.
 - On real hardware, by the owner, at 0.3.1: all keys except the incoming-calls key.
@@ -120,7 +129,7 @@ debug log, 0.4.4 the press that comes as a lone `keyUp`.
 
 ## Next
 
-1. The owner checks the press on the real dial (`TESTING.md`, "The press"). Then the debug log
+1. The owner checks quick presses at 0.4.5 (`TESTING.md`, "The press"). Then the debug log
    goes behind a switch or out. Then, if he wants it, the fix in HubDeck.
 2. The owner runs `TESTING.md` on the real deck.
 - Still open: a proper README and which documentation to delete; features that might fit (run a
