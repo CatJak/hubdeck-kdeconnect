@@ -116,17 +116,18 @@ pick again, change what you typed. Adding the region or country narrows the list
 - **Low charge**: on the phone face the ring turns red when the charge is below the level you
   set. With red as the dial's colour that would not show, red on red, so the ring keeps its
   colour and the face says "Low battery" instead.
-- **Motion**: the sky moves and the clock's ring counts seconds. Set it to still pictures if you
-  prefer, or if it slows HubDeck down.
+- **Motion**: the sky moves, the clock's ring counts seconds and a GIF background plays. Set it
+  to still pictures if you prefer, or if it slows HubDeck down.
 
 ### Background picture
 
 The clock and phone faces can have a picture of yours behind them. The weather, messages, calls
 and the volume ring keep their own backgrounds.
 
-- **Background picture**: the full path of a PNG, JPEG or WebP file. A PNG or JPEG can be a
+- **Background picture**: the full path of a PNG, JPEG, GIF or WebP file. A PNG or JPEG can be a
   photo straight from a camera or phone, up to 25 MB and 40 million pixels: the plugin shrinks
-  it itself, and stands a photo upright that the phone stored on its side. A WebP is not
+  it itself, and stands a photo upright that the phone stored on its side. A GIF that moves
+  plays (see below): up to 25 MB and 8 million pixels. A WebP is not
   shrunk: at most 500 KB and about 4 million pixels (2560 x 1440 still goes). Type or paste the
   path, e.g. `/home/you/Pictures/dial.jpg` or `~/Pictures/dial.jpg`. In Dolphin, select the file and press Ctrl+Alt+C (Copy Location),
   then paste. Whatever its shape, the picture fills the round screen, with what doesn't fit cut
@@ -150,6 +151,16 @@ A WebP goes into every picture sent to HubDeck as the file it is, and HubDeck un
 for each one; the clock with its seconds ring sends one a second. If HubDeck feels slower with a
 WebP, save it as a PNG or JPEG, or set Motion to still pictures.
 
+A GIF that moves plays behind the clock and phone faces, at the speed its file says and round
+and round, whatever the file says about stopping. The dial is sent a new picture five times a
+second at most, so a GIF with more pictures than that has some left out, and a very short round
+plays a little faster or slower than in a browser. Of a GIF longer than 20 seconds, the first 20
+play. The plugin reads the file once, on the side, into the squares the dial shows; after you
+zoom or move it, the first picture stands still for a second or two while they are cut again.
+With Motion set to still pictures, the first picture stays. A moving picture is more work for
+HubDeck than a still one: five pictures a second instead of one. If HubDeck feels slower with
+it, set Motion to still pictures.
+
 ## Limits
 
 - **Don't bind a double press on the dial next to Phone dial.** HubDeck (0.2.5) never runs a
@@ -169,7 +180,8 @@ WebP, save it as a PNG or JPEG, or set Motion to still pictures.
 - **The background picture is named by its path, not picked.** HubDeck (0.2.5) gives a plugin
   no setting that opens a file chooser for a picture.
 - **A WebP background is not shrunk.** The file goes to HubDeck as it is, which is why it has a
-  small size limit. An animated WebP is not taken.
+  small size limit. An animated WebP is not taken: save it as a GIF.
+- **Only a GIF moves.** A video (MP4, WebM) is not played.
 - **A JPEG in CMYK colours is not shown.** Those come from print work, not from cameras;
   neither the plugin nor HubDeck's renderer reads them, and the dial says so. Save the picture
   as RGB.
@@ -225,7 +237,9 @@ letter widths in `metrics.js`. `picture.js` reads a background picture's kind an
 file's first bytes. A PNG or JPEG is read into pixels by `png.js` and `jpeg.js` (the plugin's own
 readers: Node's zlib and nothing else), made smaller by `shrink.js`, and the square the dial shows
 goes into the dial's SVG as a small PNG; `picture-worker.js` does the reading on a thread of its
-own. A WebP goes into the SVG as the file it is, and HubDeck's renderer draws it.
+own. A GIF is read by `gif.js`, also the plugin's own; one that moves becomes the dial's squares
+on that thread, one for each fifth of a second of a round, and the dial is sent the next at each
+look. A WebP goes into the SVG as the file it is, and HubDeck's renderer draws it.
 HubDeck starts the plugin and talks to it over a local WebSocket;
 see HubDeck's [`docs/PLUGINS.md`](https://github.com/Przemotar/hubdeck/blob/main/docs/PLUGINS.md).
 Away mode is remembered in `away.json`, the weather places picked in `places.json` and how each

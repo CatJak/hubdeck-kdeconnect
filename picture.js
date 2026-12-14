@@ -2,13 +2,16 @@
 // file's first bytes; and a PNG or JPEG made small enough to cut the dial's part out of it
 // quickly (png.js and jpeg.js read the pixels, shrink.js makes them fewer). A WebP, and a PNG or
 // JPEG of a kind those can't read, goes to HubDeck as it is; but not a JPEG in CMYK colours,
-// which HubDeck draws as grey stripes. Pure functions: bytes in, facts or pixels out.
+// which HubDeck draws as grey stripes. A GIF that moves (gif.js reads it) becomes the dial's
+// squares, one for each fifth of a second it plays. Pure functions: bytes in, facts or pixels out.
 
 "use strict";
 
 const png = require("./png.js");
 const jpeg = require("./jpeg.js");
+const gif = require("./gif.js");
 const { Shrinker, cut, upright } = require("./shrink.js");
+const { frame } = require("./dial.js");
 
 /**
  * A picture that goes to HubDeck as it is: the biggest file taken, and the most pixels
@@ -27,6 +30,11 @@ const DIAL = 240;
  */
 const KEPT_SIDE = DIAL * 4;
 const KEPT_PIXELS = 2_800_000;
+/** A GIF's whole screen is in memory while it is read: no more pixels than this. */
+const MAX_GIF_PIXELS = 8_000_000;
+/** A GIF that moves: how long each of the dial's pictures of it stays (ms), and how much of it is played. */
+const STEP = 200;
+const PLAYED = 20_000;
 
 const ascii = (bytes, at, n) => bytes.toString("latin1", at, at + n);
 
@@ -81,11 +89,16 @@ function webpSize(b) {
   return null;
 }
 
+function gifSize(b) {
+  if (b.length < 13 || !/^GIF8[79]a$/.test(ascii(b, 0, 6))) return null;
+  return { mime: "image/gif", width: b.readUInt16LE(6), height: b.readUInt16LE(8) };
+}
+
 /** What a file's bytes are: { mime, width, height, animated } or null when it is no picture the dial takes. */
 function kind(bytes) {
   let found = null;
   try {
-    found = pngSize(bytes) ?? jpegSize(bytes) ?? webpSize(bytes);
+    found = pngSize(bytes) ?? jpegSize(bytes) ?? gifSize(bytes) ?? webpSize(bytes);
   } catch {
     // cut short: not a whole picture
   }
@@ -98,9 +111,10 @@ function kind(bytes) {
  */
 function read(bytes) {
   const found = kind(bytes);
-  if (!found) return { why: "is not a PNG, JPEG or WebP picture" };
-  if (found.animated) return { why: "is an animated WebP; a still picture is needed" };
+  if (!found) return { why: "is not a PNG, JPEG, GIF or WebP picture" };
+  if (found.animated) return { why: "is an animated WebP; save it as a GIF" };
   const { mime, width, height } = found;
+  if (mime === "image/gif") return { why: "is a GIF, which can't be read just now" }; // it is never sent as it is
   if (bytes.length > MAX_BYTES) return { why: tooBig(bytes.length, MAX_BYTES, mime === "image/webp" ? " for a WebP" : "") };
   if (width * height > MAX_PIXELS) return { why: tooMany(width, height) };
   return { picture: { mime, data: bytes.toString("base64"), width, height } };
@@ -135,13 +149,104 @@ async function shrunk(bytes, mime) {
 }
 
 /**
- * A picture file's bytes -> what the dial can show: { pixels } (a PNG or JPEG, shrunk),
+ * The square of a picture of `width` x `height` that the dial shows when the picture is zoomed
+ * and moved so (`framing`: { zoom, x, y }): { x, y, size }, in the picture's pixels.
+ */
+function seen(width, height, framing) {
+  // where the whole picture would sit on the dial says which part of it is seen
+  const sits = frame({ width, height, ...framing });
+  const by = sits.width / width;
+  return { x: -sits.x / by, y: -sits.y / by, size: DIAL / by };
+}
+
+/** A picture with nothing see-through in it, as RGB: smaller to keep and to send. */
+function solid(picture) {
+  const { width, height, channels, data } = picture;
+  if (channels !== 4) return picture;
+  for (let i = 3; i < data.length; i += 4) if (data[i] !== 255) return picture;
+  const rgb = new Uint8Array(width * height * 3);
+  for (let i = 0, o = 0; i < data.length; i += 4, o += 3) {
+    rgb[o] = data[i];
+    rgb[o + 1] = data[i + 1];
+    rgb[o + 2] = data[i + 2];
+  }
+  return { width, height, channels: 3, data: rgb };
+}
+
+/**
+ * Which of a GIF's pictures the dial shows, one every STEP: `delays` is how long each shows in
+ * the file (ms). Returns the file's picture for each of the dial's steps through one round, and
+ * `cut`: the file plays longer than PLAYED, and only that much of it is taken. A round takes
+ * the whole number of steps nearest to its length, so a short one plays a little fast or slow.
+ */
+function paced(delays) {
+  const starts = [];
+  let length = 0;
+  for (const d of delays) {
+    if (length >= PLAYED) break;
+    starts.push(length);
+    length += d;
+  }
+  const cut = length > PLAYED || starts.length < delays.length;
+  length = Math.min(length, PLAYED);
+  // two pictures that change faster than the dial does still take turns
+  const n = Math.max(Math.round(length / STEP), Math.min(starts.length, 2), 1);
+  const steps = [];
+  for (let k = 0, i = 0; k < n; k++) {
+    const at = (k * length) / n;
+    while (i + 1 < starts.length && starts[i + 1] <= at) i++;
+    steps.push(i);
+  }
+  return { steps, cut };
+}
+
+/**
+ * A GIF's bytes -> { pixels } (its first picture, shrunk as a still one is) and, when it moves,
+ * { moving: { frames, steps, every } }: the dial's squares of it as PNG files (base64), cut for
+ * `framing`, which of them shows at each step of a round, and how long a step is (ms).
+ */
+function moving(bytes, framing) {
+  const { steps, cut: cutShort } = paced(gif.delays(bytes));
+  const wanted = new Set(steps);
+  const last = steps.at(-1) ?? 0;
+  const [frames, of] = [[], new Map()]; // of: the file's picture -> which of `frames` it became
+  let pixels = null;
+  gif.play(bytes, (screen, index) => {
+    const { width, height } = screen;
+    if (index === 0) {
+      const to = keptSize(width, height);
+      pixels = solid(cut(screen, { x: 0, y: 0, width, height }, to.width, to.height));
+    }
+    if (steps.length > 1 && wanted.has(index)) {
+      const part = seen(width, height, framing);
+      of.set(index, frames.length);
+      frames.push(png.encode(solid(cut(screen, { x: part.x, y: part.y, width: part.size, height: part.size }, DIAL, DIAL))).toString("base64"));
+    }
+    return steps.length > 1 && index < last;
+  });
+  if (frames.length < 2) return { pixels };
+  // pictures the file ends before: the last one that is whole stays
+  return { pixels, moving: { frames, steps: steps.map((i) => of.get(i) ?? frames.length - 1), every: STEP, cut: cutShort } };
+}
+
+/**
+ * A picture file's bytes -> what the dial can show: { pixels } (a PNG, JPEG or GIF, shrunk; with
+ * { moving } for a GIF that moves, cut for `framing`: how the picture is zoomed and moved),
  * { picture } (to go to HubDeck as it is: a WebP, or a small PNG or JPEG that can't be read
  * here) or { why }. `note`: why a PNG or JPEG was not shrunk, for the log.
  */
-async function load(bytes) {
+async function load(bytes, framing = { zoom: 1, x: 0, y: 0 }) {
   const found = kind(bytes);
   if (!found || found.mime === "image/webp") return read(bytes);
+  if (found.mime === "image/gif") {
+    if (found.width * found.height > MAX_GIF_PIXELS) return { why: tooMany(found.width, found.height) };
+    try {
+      return moving(bytes, framing);
+    } catch (e) {
+      const note = String(e?.message ?? e).slice(0, 80);
+      return { why: `can't be read (${note})`, note };
+    }
+  }
   if (found.width * found.height > MAX_READ_PIXELS) return { why: tooMany(found.width, found.height) };
   try {
     return { pixels: await shrunk(bytes, found.mime) };
@@ -162,4 +267,4 @@ function dialCut(pixels, part) {
   return png.encode(cut(pixels, { x: part.x, y: part.y, width: part.size, height: part.size }, DIAL, DIAL));
 }
 
-module.exports = { read, load, shrunk, kind, dialCut, keptSize, tooBig, MAX_BYTES, MAX_PIXELS, MAX_FILE, MAX_READ_PIXELS, DIAL };
+module.exports = { read, load, shrunk, kind, dialCut, seen, paced, keptSize, tooBig, MAX_BYTES, MAX_PIXELS, MAX_FILE, MAX_READ_PIXELS, MAX_GIF_PIXELS, DIAL, STEP, PLAYED };

@@ -1,7 +1,7 @@
 {
   "id": "io.github.catjak.kdeconnect",
   "name": "KDE Connect",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "command": "node plugin.js",
   "permissions": [
     "processes",
@@ -603,7 +603,7 @@
           "label": "Background picture: the file's full path (clock and phone faces)",
           "type": "text",
           "default": "",
-          "help": "Type or paste where the picture is, e.g. /home/you/Pictures/dial.jpg or ~/Pictures/dial.jpg; blank for none. In Dolphin, select the file and press Ctrl+Alt+C (Copy Location), then paste here. A PNG or JPEG can be a photo straight from a camera or phone (up to 25 MB): the plugin shrinks it and stands it upright. A WebP is not shrunk: up to 500 KB. If the file can't be used, the dial says why for a few seconds."
+          "help": "Type or paste where the picture is, e.g. /home/you/Pictures/dial.jpg or ~/Pictures/dial.jpg; blank for none. In Dolphin, select the file and press Ctrl+Alt+C (Copy Location), then paste here. A PNG or JPEG can be a photo straight from a camera or phone (up to 25 MB): the plugin shrinks it and stands it upright. A GIF that moves plays, up to 20 seconds of it, round and round (up to 25 MB). A WebP is not shrunk: up to 500 KB. If the file can't be used, the dial says why for a few seconds."
         },
         {
           "key": "darken",
@@ -663,7 +663,7 @@
           "options": [
             [
               "yes",
-              "The sky moves, the clock's ring counts seconds"
+              "The sky moves, the clock's ring counts seconds, a GIF plays"
             ],
             [
               "no",

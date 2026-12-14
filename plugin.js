@@ -896,7 +896,9 @@ async function playPause(context) {
 // looked at again every couple of seconds, read again when it changed, never when it is too big.
 // A PNG or JPEG is read into pixels and shrunk on a thread of its own (picture-worker.js), and
 // the square the dial shows is cut out of that here, as a small PNG, each time the picture is
-// zoomed or moved. A WebP goes to HubDeck as it is.
+// zoomed or moved. A WebP goes to HubDeck as it is. A GIF that moves is read on that thread into
+// the dial's squares, one for each look at the dial (DIAL_EVERY), and read again once it was
+// zoomed or moved; until then its first picture stands still, as any still picture would.
 // How each picture was zoomed and moved with the dial is remembered in pictures.json.
 
 const PICTURES_FILE = path.join(STATE_DIR, "pictures.json");
@@ -904,6 +906,8 @@ const PICTURES_KEPT = 50;
 const PICTURE_LOOK_EVERY = 2000;
 /** A file that takes longer than this to read is given up. */
 const PICTURE_READ_AT_MOST = 30_000;
+/** A moving picture is cut anew this long after the dial last zoomed or moved it. */
+const PICTURE_SETTLES = 1000;
 /** How many squares cut out of one picture are kept: the one shown, and the ones just before. */
 const CUTS_KEPT = 3;
 /** What the "Picture: turning the dial" setting can be, besides off. */
@@ -921,12 +925,30 @@ try {
   // none set up yet
 }
 /**
- * file -> { at, mtime, size, picture, why, loading }: the files looked at, and why one is not
- * shown. `picture`: { id, mime, data, width, height } to go as it is, or { pixels, width, height,
- * cuts } for one that was shrunk: its pixels, and the squares cut out of it for the dial.
+ * file -> { at, mtime, size, picture, why, loading, turned }: the files looked at, and why one is
+ * not shown; `turned`: when the dial last zoomed or moved it. `picture`: { id, mime, data, width,
+ * height } to go as it is, or { pixels, width, height, cuts } for one that was shrunk: its pixels,
+ * and the squares cut out of it for the dial. A GIF that moves has `moving` too: { key, frames,
+ * steps, every }: the framing its squares were cut for, the squares ({ id, mime, data }), which
+ * of them shows at each step of a round, and how long a step is (ms).
  */
 const pictureFiles = new Map();
 let pictureSerial = 0;
+/** How often the dial was looked at: a moving picture goes on by one step with each look. */
+let dialLooks = 0;
+
+/** How a file's picture is zoomed and moved, as dial.js and picture.js take it. */
+function framingOf(file) {
+  const f = framings[file];
+  return { zoom: (f?.zoom ?? 100) / 100, x: f?.x ?? 0, y: f?.y ?? 0 };
+}
+const framingKey = (framing) => `${framing.zoom} ${framing.x} ${framing.y}`;
+
+/** A moving picture that was zoomed or moved since its squares were cut, and then left alone a moment. */
+function toCutAnew(file, entry) {
+  const moving = entry.picture?.moving;
+  return !!moving && moving.key !== framingKey(framingOf(file)) && Date.now() - (entry.turned ?? 0) >= PICTURE_SETTLES;
+}
 
 /** The file the dial's settings name: a path as typed or pasted (quotes around it or not), a file:// address, or ~/... */
 function pictureFile(settings) {
@@ -952,29 +974,29 @@ function pictureOf(settings) {
     pictureFiles.set(file, entry);
     if (pictureFiles.size > 8) pictureFiles.delete(pictureFiles.keys().next().value);
   }
-  if (!entry.loading && Date.now() - entry.at >= PICTURE_LOOK_EVERY) {
+  if (!entry.loading && (Date.now() - entry.at >= PICTURE_LOOK_EVERY || toCutAnew(file, entry))) {
     lookAtPicture(file, entry).catch((e) => {
       entry.loading = false;
       logOnce(`the dial's background picture: ${e.message}`);
     });
   }
   if (!entry.picture) return null;
-  const f = framings[file];
-  const framing = { zoom: (f?.zoom ?? 100) / 100, x: f?.x ?? 0, y: f?.y ?? 0 };
-  const { pixels, width, height } = entry.picture;
+  const framing = framingOf(file);
+  const { pixels, width, height, moving } = entry.picture;
+  if (moving && moving.key === framingKey(framing)) {
+    // with motion off, the first picture stays
+    const step = moves(settings) ? Math.floor((dialLooks * DIAL_EVERY) / moving.every) % moving.steps.length : 0;
+    return { ...moving.frames[moving.steps[step]], width, height, ...framing, fitted: true };
+  }
   return pixels ? { ...dialCut(entry.picture, framing), width, height, ...framing, fitted: true } : { ...entry.picture, ...framing };
 }
 
 /** The square of a shrunk picture that the dial shows when it is zoomed and moved so: { id, mime, data }. */
 function dialCut(picture, framing) {
-  const key = `${framing.zoom} ${framing.x} ${framing.y}`;
+  const key = framingKey(framing);
   let cut = picture.cuts.get(key);
   if (!cut) {
-    // where the whole picture would sit on the dial says which part of it is seen
-    const sits = draw.frame({ width: picture.width, height: picture.height, ...framing });
-    const by = sits.width / picture.width;
-    const part = { x: -sits.x / by, y: -sits.y / by, size: pictures.DIAL / by };
-    cut = { id: ++pictureSerial, mime: "image/png", data: pictures.dialCut(picture.pixels, part).toString("base64") };
+    cut = { id: ++pictureSerial, mime: "image/png", data: pictures.dialCut(picture.pixels, pictures.seen(picture.width, picture.height, framing)).toString("base64") };
     if (picture.cuts.size >= CUTS_KEPT) picture.cuts.delete(picture.cuts.keys().next().value);
     picture.cuts.set(key, cut);
   }
@@ -985,15 +1007,16 @@ function dialCut(picture, framing) {
 let pictureQueue = Promise.resolve();
 
 /**
- * Reads a picture file on a thread of its own: { pixels } (shrunk), { picture } (as it is) or
- * { why }, as picture.js's load() gives them. Rejects when the file can't be read (the error then
- * has `file` set) or when there is no thread to read it on.
+ * Reads a picture file on a thread of its own: { pixels } (shrunk; with { moving } for a GIF that
+ * moves, cut for `framing`), { picture } (as it is) or { why }, as picture.js's load() gives
+ * them. Rejects when the file can't be read (the error then has `file` set) or when there is no
+ * thread to read it on.
  */
-function loadPicture(file) {
+function loadPicture(file, framing) {
   const job = pictureQueue.then(
     () =>
       new Promise((resolve, reject) => {
-        const worker = new Worker(path.join(__dirname, "picture-worker.js"), { workerData: { file } });
+        const worker = new Worker(path.join(__dirname, "picture-worker.js"), { workerData: { file, framing } });
         const timer = setTimeout(() => {
           worker.terminate();
           resolve({ why: "took too long to read" });
@@ -1025,14 +1048,15 @@ async function lookAtPicture(file, entry) {
     if (!path.isAbsolute(file)) why = "needs its full path";
     else {
       const s = await stat(file);
-      if (s.mtimeMs === entry.mtime && s.size === entry.size) changed = false;
+      if (s.mtimeMs === entry.mtime && s.size === entry.size && !toCutAnew(file, entry)) changed = false;
       else {
         if (!s.isFile()) why = "is not a file";
         else if (s.size > pictures.MAX_FILE) why = pictures.tooBig(s.size);
         else {
           let found;
+          const framing = framingOf(file);
           try {
-            found = await loadPicture(file);
+            found = await loadPicture(file, framing);
           } catch (e) {
             if (e?.file) throw e; // the file can't be read: said below
             // no thread to be had: as the file is, when it is small enough for that
@@ -1041,6 +1065,11 @@ async function lookAtPicture(file, entry) {
           }
           ({ picture = null, why = "", note = "" } = found);
           if (found.pixels) picture = { pixels: found.pixels, width: found.pixels.width, height: found.pixels.height, cuts: new Map() };
+          if (found.pixels && found.moving) {
+            const { frames, steps, every, cut } = found.moving;
+            picture.moving = { key: framingKey(framing), steps, every, frames: frames.map((data) => ({ id: ++pictureSerial, mime: "image/png", data })) };
+            note = `moving: ${frames.length} pictures for ${(steps.length * every) / 1000} s${cut ? `, the file's first ${pictures.PLAYED / 1000} s` : ""}`;
+          }
         }
         [entry.mtime, entry.size] = [s.mtimeMs, s.size];
       }
@@ -1055,7 +1084,7 @@ async function lookAtPicture(file, entry) {
   if (picture) picture.id = ++pictureSerial;
   const said = entry.why;
   [entry.picture, entry.why] = [picture, why];
-  debug(`background picture: ${picture ? `read in ${Date.now() - began} ms, ${Math.ceil(entry.size / 1024)} KB, ${picture.pixels ? `kept at ${picture.width}x${picture.height}` : `${picture.mime} ${picture.width}x${picture.height}, as it is${note ? ` (${note})` : ""}`}` : `not shown: it ${why}`}`);
+  debug(`background picture: ${picture ? `read in ${Date.now() - began} ms, ${Math.ceil(entry.size / 1024)} KB, ${picture.pixels ? `kept at ${picture.width}x${picture.height}${picture.moving ? `, ${note}` : ""}` : `${picture.mime} ${picture.width}x${picture.height}, as it is${note ? ` (${note})` : ""}`}` : `not shown: it ${why}`}`);
   // pictures no dial names any more are let go: a shrunk one is a few megabytes
   for (const other of pictureFiles.keys()) {
     if (other !== file && ![...controls.values()].some((c) => c.action === "dial" && pictureFile(c.settings) === other)) pictureFiles.delete(other);
@@ -1087,7 +1116,9 @@ function saveFramings() {
  */
 function adjustPicture(context, d, settings, ticks) {
   const file = pictureFile(settings);
-  if (!pictureFiles.get(file)?.picture) return dialOverlay(context, () => draw.notice(file ? "No picture to adjust" : "Name a picture in the settings first"));
+  const entry = pictureFiles.get(file);
+  if (!entry?.picture) return dialOverlay(context, () => draw.notice(file ? "No picture to adjust" : "Name a picture in the settings first"));
+  entry.turned = Date.now();
   const what = settings.adjust;
   const by = Math.trunc(Number(ticks)) || 0;
   const f = { zoom: 100, x: 0, y: 0, ...framings[file] };
@@ -1248,8 +1279,9 @@ async function fetchJson(url) {
   return r.json();
 }
 
-// the clock, the sky moving, the pop-up running out, the volume ring fading
+// the clock, the sky moving, a moving picture, the pop-up running out, the volume ring fading
 setInterval(() => {
+  dialLooks++;
   for (const [context, { action }] of controls) if (action === "dial") renderDial(context);
 }, DIAL_EVERY);
 

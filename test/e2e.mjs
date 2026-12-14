@@ -78,6 +78,8 @@ const switched = [];
 const feedback = [];
 const opened = [];
 const images = {};
+/** context -> what is told each picture sent for it, while someone watches */
+const watched = {};
 const states = {};
 const seenStates = {};
 let socket;
@@ -89,7 +91,10 @@ wss.on("connection", (ws) => {
       assert.equal(m.token, "secret");
     }
     if (m.event === "setTitle") titles[m.context] = m.title;
-    if (m.event === "setImage") images[m.context] = Buffer.from(m.image.split(",")[1], "base64").toString();
+    if (m.event === "setImage") {
+      images[m.context] = Buffer.from(m.image.split(",")[1], "base64").toString();
+      watched[m.context]?.(images[m.context]);
+    }
     if (m.event === "setState") {
       states[m.context] = m.state;
       (seenStates[m.context] ??= new Set()).add(m.state);
@@ -189,6 +194,43 @@ const JPEG = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBA
 const JPEG_TURNED = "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";
 // 6 x 4, in CMYK colours, which neither the plugin nor HubDeck's renderer reads
 const JPEG_CMYK = "/9j/7gAOQWRvYmUAZAAAAAAA/9sAQwANCQoLCggNCwoLDg4NDxMgFRMSEhMnHB4XIC4pMTAuKS0sMzpKPjM2RjcsLUBXQUZMTlJTUjI+WmFaUGBKUVJP/8AAFAgABAAGBEMRAE0RAFkRAEsRAP/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/aAA4EQwBNAFkASwAAPwDQ+Hf/ACDj/uit3/hEdF/59v5UV6dX/9k=";
+/**
+ * A real GIF, w x h, of `n` pictures that each show for `delay` hundredths of a second. Each is
+ * coloured as png() colours, in 16 steps each way, with a palette of its own whose blue says
+ * which picture it is: 20 for the first, 20 more for each next. `clear`: the top left sixteenth
+ * each way is see-through. The pixels are packed the plain way: one code each.
+ */
+function gif(w, h, n, delay, { clear = false } = {}) {
+  const le16 = (v) => Buffer.from([v & 255, v >> 8]);
+  const parts = [Buffer.from("GIF89a"), le16(w), le16(h), Buffer.from([0, 0, 0]), Buffer.from([0x21, 0xff, 11]), Buffer.from("NETSCAPE2.0"), Buffer.from([3, 1, 0, 0, 0])];
+  for (let i = 0; i < n; i++) {
+    parts.push(Buffer.from([0x21, 0xf9, 4, clear ? 0x05 : 0x04]), le16(delay), Buffer.from([0, 0, 0x2c]), le16(0), le16(0), le16(w), le16(h), Buffer.from([0x87]));
+    parts.push(Buffer.from([...Array(256)].flatMap((_, c) => [Math.round((255 * ((c >> 4) + 0.5)) / 16), Math.round((255 * ((c & 15) + 0.5)) / 16), 20 + 20 * i])));
+    // codes of nine bits: "forget all" (256) often enough that they never grow, and "the end" (257)
+    const bytes = [];
+    let [held, count, since] = [0, 0, 254];
+    const put = (code) => {
+      held |= code << count;
+      for (count += 9; count >= 8; count -= 8, held >>= 8) bytes.push(held & 255);
+    };
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (since === 254) {
+          put(256);
+          since = 0;
+        }
+        put((Math.floor((x * 16) / w) << 4) | Math.floor((y * 16) / h));
+        since++;
+      }
+    }
+    put(257);
+    if (count) bytes.push(held & 255);
+    parts.push(Buffer.from([8]));
+    for (let at = 0; at < bytes.length; at += 255) parts.push(Buffer.from([Math.min(255, bytes.length - at), ...bytes.slice(at, at + 255)]));
+    parts.push(Buffer.from([0]));
+  }
+  return Buffer.concat([...parts, Buffer.from([0x3b])]);
+}
 // 6 x 4, made with Pillow
 const WEBP = "UklGRjYAAABXRUJQVlA4ICoAAACQAQCdASoGAAQAAsBMJaACdLoAA5gA/ug4v8W0joVOr/5Z/75PfJwgAAA=";
 const file = (name, bytes) => {
@@ -226,6 +268,21 @@ function line(points) {
   const slope = points.reduce((s, p) => s + (p[0] - mx) * (p[1] - my), 0) / points.reduce((s, p) => s + (p[0] - mx) ** 2, 0);
   return [slope, my - slope * mx];
 }
+/**
+ * The same for gif()'s colours, which come in 16 steps: [how many pixels the whole picture takes,
+ * where it starts], from where each step to the next is crossed. `value(i)`: the colour at pixel i.
+ */
+function steps(value) {
+  const edges = [];
+  for (let k = 1; k < 16; k++) {
+    const middle = (255 * k) / 16;
+    for (let i = 0; i < 239; i++) {
+      const [a, b] = [value(i), value(i + 1)];
+      if (a < middle && b >= middle) edges.push([k / 16, i + 0.5 + (middle - a) / (b - a)]);
+    }
+  }
+  return edges.length >= 2 ? line(edges) : [NaN, NaN];
+}
 const looked = { image: "", found: null };
 /**
  * The background picture in what the dial shows, or null: its kind, how much it is darkened and
@@ -239,10 +296,16 @@ const behind = (context) => {
   let found = m ? { kind: m[1], fitted: false, x: +m[3], y: +m[4], width: +m[5], height: +m[6], dark: m[8] === undefined ? 0 : +m[8] } : null;
   if (found?.kind === "png" && found.x === 0 && found.y === 0 && found.width === 240 && found.height === 240) {
     const at = pixelsOf(Buffer.from(m[2], "base64"));
-    // red / 255 is how far across the whole picture a pixel is: (x + 0.5 - where it starts) / its width
-    const [across, left] = line([...Array(240)].map((_, x) => [x + 0.5, at(x, 120)[0] / 255]));
-    const [down, top] = line([...Array(240)].map((_, y) => [y + 0.5, at(120, y)[1] / 255]));
-    found = { ...found, fitted: true, at, x: -left / across, y: -top / down, width: 1 / across, height: 1 / down };
+    if (at(120, 120)[2] === 128) {
+      // red / 255 is how far across the whole picture a pixel is: (x + 0.5 - where it starts) / its width
+      const [across, left] = line([...Array(240)].map((_, x) => [x + 0.5, at(x, 120)[0] / 255]));
+      const [down, top] = line([...Array(240)].map((_, y) => [y + 0.5, at(120, y)[1] / 255]));
+      found = { ...found, fitted: true, at, x: -left / across, y: -top / down, width: 1 / across, height: 1 / down };
+    } else {
+      // one of gif()'s pictures: its blue says which
+      const [[width, x], [height, y]] = [steps((i) => at(i, 120)[0]), steps((i) => at(120, i)[1])];
+      found = { ...found, fitted: true, at, x, y, width, height };
+    }
   }
   [looked.image, looked.found] = [images[context], found];
   return found;
@@ -250,7 +313,26 @@ const behind = (context) => {
 /** Is the picture as wanted? Where it sits may be a pixel and a half off: it is worked out from colours. */
 const sitsNow = (context, want) => Object.entries(want).every(([k, v]) => (typeof v === "number" && k !== "dark" ? Math.abs(behind(context)?.[k] - v) <= 1.5 : behind(context)?.[k] === v));
 const sits = (context, want, what) =>
-  until(() => sitsNow(context, want), `${context}'s picture to be ${JSON.stringify(want)} (${what}); it is ${JSON.stringify(behind(context))}`, 5000);
+  until(() => sitsNow(context, want), `${context}'s picture to be ${JSON.stringify(want)} (${what})`, 5000).catch((e) => {
+    throw new Error(`${e.message}; it is ${JSON.stringify(behind(context))}`);
+  });
+
+/** Which of gif()'s pictures the dial shows now (0 is the first), or -1: none. */
+const shownOf = (context) => {
+  const at = behind(context)?.at;
+  return at ? Math.round((at(120, 120)[2] - 20) / 20) : -1;
+};
+/** Each change of gif()'s picture on the dial for `ms`: [[when (ms from the start), which picture]]. */
+async function watch(context, ms) {
+  const [began, changes] = [Date.now(), []];
+  watched[context] = () => {
+    const shown = shownOf(context);
+    if (shown !== changes.at(-1)?.[1]) changes.push([Date.now() - began, shown]);
+  };
+  await sleep(ms);
+  delete watched[context];
+  return changes;
+}
 
 let passed = 0;
 async function step(name, body) {
@@ -858,6 +940,75 @@ try {
     file("wide.png", png(200, 200));
     // square now: 240 x 240 at 120 %
     await sits("p3/dial", { x: -24, y: -28.8, width: 288, height: 288 }, "the new picture, still a fifth of the way up");
+  });
+  // ---- a moving picture ----
+  await step("a GIF that moves plays behind the clock, as fast as its file says", async () => {
+    // five pictures, each for 0.4 s: a round takes two seconds
+    settle("p3/dial", { picture: file("moves.gif", gif(160, 120, 5, 40)), motion: "yes", adjust: "off" });
+    // 160 x 120 fills 240 x 240 at 320 x 240: 40 cut off each side
+    await sits("p3/dial", { kind: "png", fitted: true, x: -40, y: 0, width: 320, height: 240, dark: 0.5 }, "a GIF");
+    assert.match(images["p3/dial"], />\d\d:\d\d</, "the clock is drawn over it");
+    const changes = (await watch("p3/dial", 3300)).slice(1); // the first is what was already there
+    assert.ok(changes.length >= 6, `the picture changes: ${JSON.stringify(changes)}`);
+    for (let i = 1; i < changes.length; i++) assert.equal(changes[i][1], (changes[i - 1][1] + 1) % 5, `each picture in its turn: ${JSON.stringify(changes)}`);
+    const round = changes[5][0] - changes[0][0];
+    assert.ok(Math.abs(round - 2000) <= 250, `a round takes two seconds (${round} ms): ${JSON.stringify(changes)}`);
+  });
+  await step("a GIF faster than the dial keeps its pace: pictures are left out", async () => {
+    // twelve pictures in 0.6 s; the dial shows three in that time: every fourth
+    settle("p3/dial", { picture: file("fast.gif", gif(120, 120, 12, 5)) });
+    await sits("p3/dial", { fitted: true, x: 0, y: 0, width: 240, height: 240 }, "a quick GIF");
+    const changes = (await watch("p3/dial", 1700)).slice(1);
+    assert.ok(changes.length >= 6, `the picture changes: ${JSON.stringify(changes)}`);
+    for (let i = 1; i < changes.length; i++) assert.equal(changes[i][1], (changes[i - 1][1] + 4) % 12, `every fourth picture: ${JSON.stringify(changes)}`);
+    const round = changes[3][0] - changes[0][0];
+    assert.ok(Math.abs(round - 600) <= 150, `a round takes 0.6 s (${round} ms): ${JSON.stringify(changes)}`);
+  });
+  await step("with motion off a GIF stands still at its first picture", async () => {
+    settle("p3/dial", { picture: join(scratch, "moves.gif"), motion: "no" });
+    await until(() => shownOf("p3/dial") === 0 && sitsNow("p3/dial", { width: 320 }), "the first picture", 3000);
+    assert.deepEqual((await watch("p3/dial", 900)).slice(1), [], "nothing moves");
+  });
+  await step("a moving picture stands still while it is zoomed, then moves on where it was put", async () => {
+    settle("p3/dial", { motion: "yes", adjust: "zoom" });
+    await until(() => shownOf("p3/dial") > 0, "the GIF to move again", 3000);
+    turn("p3/dial", 4);
+    await shows("p3/dial", "zoomed", "Zoom 120%");
+    // 320 x 240 at 120 %, not darkened, and the first picture
+    await sits("p3/dial", { x: -72, y: -24, width: 384, height: 288, dark: 0 }, "zoomed by four ticks");
+    assert.equal(shownOf("p3/dial"), 0, "the first picture while it is set up");
+    await until(() => shownOf("p3/dial") > 0 && sitsNow("p3/dial", { x: -72, y: -24, width: 384, height: 288, dark: 0.5 }), `the zoomed GIF to move behind the clock; the dial has ${JSON.stringify(behind("p3/dial"))}`, 6000);
+    const changes = (await watch("p3/dial", 1300)).slice(1);
+    assert.ok(changes.length >= 2 && changes.every((c, i) => !i || c[1] === (changes[i - 1][1] + 1) % 5), `each picture in its turn: ${JSON.stringify(changes)}`);
+    assert.ok(sitsNow("p3/dial", { width: 384 }), "still zoomed");
+    settle("p3/dial", { adjust: "off", motion: "no" });
+  });
+  await step("a GIF: one picture is a still, see-through parts stay, a long one is cut at 20 s, a broken one is said", async () => {
+    const pictures = require("../picture.js");
+    const kind = (data) => Buffer.from(data, "base64")[25]; // a PNG's kind of pixels: 2 is RGB, 6 is RGBA
+    const one = await pictures.load(gif(160, 120, 1, 10));
+    assert.deepEqual([one.pixels?.width, one.pixels?.height, one.pixels?.channels, one.moving], [160, 120, 3, undefined], "one picture: a still");
+    const two = await pictures.load(gif(160, 120, 2, 50));
+    assert.deepEqual([two.moving.frames.length, two.moving.steps, kind(two.moving.frames[0])], [2, [0, 0, 0, 1, 1], 2], "two pictures, half a second each: the second shows from 0.6 s on");
+    const clear = await pictures.load(gif(120, 120, 2, 50, { clear: true }));
+    assert.deepEqual([clear.pixels.channels, kind(clear.moving.frames[0])], [4, 6], "see-through parts are kept");
+    // zoomed in all the way, the dial shows the middle of the picture: nothing see-through there
+    assert.equal(kind((await pictures.load(gif(120, 120, 2, 50, { clear: true }), { zoom: 4, x: 0, y: 0 })).moving.frames[0]), 2);
+    const long = pictures.paced(Array(300).fill(100)); // half a minute
+    assert.deepEqual([long.steps.length, long.steps.at(-1), long.cut], [100, 198, true], "the first 20 s, a picture every 0.2 s");
+    assert.deepEqual(pictures.paced([100, 100]), { steps: [0, 1], cut: false }, "two quick pictures still take turns");
+    // the file ends inside its third picture: the two that are whole play
+    const whole = gif(160, 120, 3, 50);
+    const short = await pictures.load(whole.subarray(0, whole.length - 2000));
+    assert.equal(short.moving?.frames.length, 2, "a GIF cut short plays the pictures that are whole");
+    // inside its first picture: what there is of it, as a still; before any pixels: nothing to show
+    const part = await pictures.load(whole.subarray(0, 900));
+    assert.deepEqual([part.why, part.pixels?.width, part.moving], [undefined, 160, undefined], "a GIF cut short inside its first picture");
+    assert.match((await pictures.load(whole.subarray(0, 400))).why, /can't be read \(no picture in it\)/);
+    assert.match((await pictures.load(Buffer.concat([Buffer.from("GIF89a"), Buffer.from([0xa0, 0x0f, 0xb8, 0x0b, 0, 0, 0])]))).why, /too many pixels \(4000 x 3000\)/);
+    // on the dial: said, and not shown
+    settle("p3/dial", { picture: file("broken.gif", whole.subarray(0, 400)) });
+    await shows("p3/dial", "a broken GIF", "The picture can", "read (no picture in it)");
     toHubDeck({ event: "willDisappear", action: "dial", context: "p3/dial" });
   });
   await step("the phone going away shows offline", async () => {
