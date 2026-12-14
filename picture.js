@@ -1,8 +1,8 @@
 // The dial's background picture: what kind of file it is and how many pixels, read from the
 // file's first bytes; and a PNG or JPEG made small enough to cut the dial's part out of it
 // quickly (png.js and jpeg.js read the pixels, shrink.js makes them fewer). A WebP, and a PNG or
-// JPEG of a kind those can't read, goes to HubDeck as it is. Pure functions: bytes in, facts or
-// pixels out.
+// JPEG of a kind those can't read, goes to HubDeck as it is; but not a JPEG in CMYK colours,
+// which HubDeck draws as grey stripes. Pure functions: bytes in, facts or pixels out.
 
 "use strict";
 
@@ -147,6 +147,8 @@ async function load(bytes) {
     return { pixels: await shrunk(bytes, found.mime) };
   } catch (e) {
     const note = String(e?.message ?? e).slice(0, 80);
+    // HubDeck's renderer can't draw these either: better said than shown wrong
+    if (note === jpeg.CMYK) return { why: "is in CMYK colours; save it as RGB", note };
     const asItIs = read(bytes);
     return asItIs.picture ? { ...asItIs, note } : { why: `can't be read (${note})`, note };
   }

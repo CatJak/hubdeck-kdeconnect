@@ -1,7 +1,8 @@
 // JPEG files: reading one into pixels. The usual kinds are read: baseline and progressive, grey
 // or colour, 8 bits, with any of the common ways of storing colour at half size. A big photo is
 // read straight at a half, a quarter or an eighth of its size when no more is needed, which is
-// much less work. Not read: CMYK, 12 bits, arithmetic coding and lossless JPEG; decode() throws.
+// much less work. Not read: CMYK, 12 bits, arithmetic coding and lossless JPEG; decode() throws
+// (for CMYK with the message CMYK, so that it can be told apart).
 // Pure functions.
 
 "use strict";
@@ -17,6 +18,9 @@ const ZIGZAG = new Uint8Array([0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11,
  * just fits).
  */
 const MAX_PROGRESSIVE = 128 * 1024 * 1024;
+
+/** What decode() throws for a JPEG in a printer's four colours. */
+const CMYK = "CMYK colours";
 
 const fail = (why) => {
   throw new Error(why);
@@ -289,7 +293,7 @@ function decode(b, open, least = null) {
       if (b[from] !== 8) fail(`${b[from]} bits a value`);
       const [height, width, n] = [b.readUInt16BE(from + 1), b.readUInt16BE(from + 3), b[from + 5]];
       if (!(width >= 1 && height >= 1)) fail("no size");
-      if (n !== 1 && n !== 3) fail(n === 4 ? "CMYK colours" : "an unknown kind of colours");
+      if (n !== 1 && n !== 3) fail(n === 4 ? CMYK : "an unknown kind of colours");
       if (from + 6 + n * 3 > to) fail("a header cut short");
       const parts = [];
       for (let i = 0; i < n; i++) {
@@ -418,4 +422,4 @@ function decode(b, open, least = null) {
   }
 }
 
-module.exports = { decode };
+module.exports = { decode, CMYK };

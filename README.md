@@ -170,9 +170,12 @@ WebP, save it as a PNG or JPEG, or set Motion to still pictures.
   no setting that opens a file chooser for a picture.
 - **A WebP background is not shrunk.** The file goes to HubDeck as it is, which is why it has a
   small size limit. An animated WebP is not taken.
-- **A few kinds of JPEG are not read by the plugin**: CMYK colours, 12 bits, arithmetic coding
-  and lossless JPEG. Such a file goes to HubDeck as it is when it is small enough for that (500
-  KB, 4 million pixels), and HubDeck may draw it wrong; a bigger one is refused. Save it as an
+- **A JPEG in CMYK colours is not shown.** Those come from print work, not from cameras;
+  neither the plugin nor HubDeck's renderer reads them, and the dial says so. Save the picture
+  as RGB.
+- **A few rare kinds of JPEG are not read by the plugin**: 12 bits, arithmetic coding and
+  lossless JPEG. Such a file goes to HubDeck as it is when it is small enough for that (500 KB,
+  4 million pixels), and HubDeck may draw it wrong; a bigger one is refused. Save it as an
   ordinary JPEG or a PNG.
 
 ## If something doesn't work
