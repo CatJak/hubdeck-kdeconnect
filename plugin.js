@@ -12,6 +12,7 @@ const { readFile, stat } = require("node:fs/promises");
 const { homedir } = require("node:os");
 const path = require("node:path");
 const { fileURLToPath } = require("node:url");
+const { Worker } = require("node:worker_threads");
 const draw = require("./dial.js");
 const pictures = require("./picture.js");
 
@@ -893,11 +894,18 @@ async function playPause(context) {
 // A file named in the dial's settings by its path, behind the clock and phone faces. (HubDeck
 // 0.2.5 gives a plugin no setting that picks a file; its "target" one is made for apps.) It is only ever read:
 // looked at again every couple of seconds, read again when it changed, never when it is too big.
+// A PNG or JPEG is read into pixels and shrunk on a thread of its own (picture-worker.js), and
+// the square the dial shows is cut out of that here, as a small PNG, each time the picture is
+// zoomed or moved. A WebP goes to HubDeck as it is.
 // How each picture was zoomed and moved with the dial is remembered in pictures.json.
 
 const PICTURES_FILE = path.join(STATE_DIR, "pictures.json");
 const PICTURES_KEPT = 50;
 const PICTURE_LOOK_EVERY = 2000;
+/** A file that takes longer than this to read is given up. */
+const PICTURE_READ_AT_MOST = 30_000;
+/** How many squares cut out of one picture are kept: the one shown, and the ones just before. */
+const CUTS_KEPT = 3;
 /** What the "Picture: turning the dial" setting can be, besides off. */
 const ADJUSTS = ["zoom", "x", "y"];
 const [ZOOM_MIN, ZOOM_MAX, ZOOM_STEP, MOVE_STEP] = [100, 400, 5, 4];
@@ -912,7 +920,11 @@ try {
 } catch {
   // none set up yet
 }
-/** file -> { at, mtime, size, picture, why, loading }: the files looked at, and why one is not shown. */
+/**
+ * file -> { at, mtime, size, picture, why, loading }: the files looked at, and why one is not
+ * shown. `picture`: { id, mime, data, width, height } to go as it is, or { pixels, width, height,
+ * cuts } for one that was shrunk: its pixels, and the squares cut out of it for the dial.
+ */
 const pictureFiles = new Map();
 let pictureSerial = 0;
 
@@ -948,7 +960,55 @@ function pictureOf(settings) {
   }
   if (!entry.picture) return null;
   const f = framings[file];
-  return { ...entry.picture, zoom: (f?.zoom ?? 100) / 100, x: f?.x ?? 0, y: f?.y ?? 0 };
+  const framing = { zoom: (f?.zoom ?? 100) / 100, x: f?.x ?? 0, y: f?.y ?? 0 };
+  const { pixels, width, height } = entry.picture;
+  return pixels ? { ...dialCut(entry.picture, framing), width, height, ...framing, fitted: true } : { ...entry.picture, ...framing };
+}
+
+/** The square of a shrunk picture that the dial shows when it is zoomed and moved so: { id, mime, data }. */
+function dialCut(picture, framing) {
+  const key = `${framing.zoom} ${framing.x} ${framing.y}`;
+  let cut = picture.cuts.get(key);
+  if (!cut) {
+    // where the whole picture would sit on the dial says which part of it is seen
+    const sits = draw.frame({ width: picture.width, height: picture.height, ...framing });
+    const by = sits.width / picture.width;
+    const part = { x: -sits.x / by, y: -sits.y / by, size: pictures.DIAL / by };
+    cut = { id: ++pictureSerial, mime: "image/png", data: pictures.dialCut(picture.pixels, part).toString("base64") };
+    if (picture.cuts.size >= CUTS_KEPT) picture.cuts.delete(picture.cuts.keys().next().value);
+    picture.cuts.set(key, cut);
+  }
+  return cut;
+}
+
+/** One file is read at a time: the next waits for this. */
+let pictureQueue = Promise.resolve();
+
+/**
+ * Reads a picture file on a thread of its own: { pixels } (shrunk), { picture } (as it is) or
+ * { why }, as picture.js's load() gives them. Rejects when the file can't be read (the error then
+ * has `file` set) or when there is no thread to read it on.
+ */
+function loadPicture(file) {
+  const job = pictureQueue.then(
+    () =>
+      new Promise((resolve, reject) => {
+        const worker = new Worker(path.join(__dirname, "picture-worker.js"), { workerData: { file } });
+        const timer = setTimeout(() => {
+          worker.terminate();
+          resolve({ why: "took too long to read" });
+        }, PICTURE_READ_AT_MOST);
+        const end = (settle, with_) => {
+          clearTimeout(timer);
+          settle(with_);
+        };
+        worker.once("message", (m) => (m?.failed ? end(reject, Object.assign(new Error(m.failed.message), { code: m.failed.code, file: true })) : end(resolve, m)));
+        worker.once("error", (e) => end(reject, e));
+        worker.once("exit", () => end(reject, new Error("the picture's reader stopped"))); // after an answer this changes nothing
+      }),
+  );
+  pictureQueue = job.catch(() => {});
+  return job;
 }
 
 /** Draw what follows as this dial's settings ask, its background picture included. */
@@ -959,7 +1019,8 @@ function dress(settings) {
 /** Reads the file if it is new or has changed. The plugin goes on meanwhile: a slow disk holds nothing up. */
 async function lookAtPicture(file, entry) {
   entry.loading = true;
-  let [picture, why, changed] = [null, "", true];
+  let [picture, why, changed, note] = [null, "", true, ""];
+  const began = Date.now();
   try {
     if (!path.isAbsolute(file)) why = "needs its full path";
     else {
@@ -967,8 +1028,20 @@ async function lookAtPicture(file, entry) {
       if (s.mtimeMs === entry.mtime && s.size === entry.size) changed = false;
       else {
         if (!s.isFile()) why = "is not a file";
-        else if (s.size > pictures.MAX_BYTES) why = pictures.tooBig(s.size);
-        else ({ picture = null, why = "" } = pictures.read(await readFile(file)));
+        else if (s.size > pictures.MAX_FILE) why = pictures.tooBig(s.size);
+        else {
+          let found;
+          try {
+            found = await loadPicture(file);
+          } catch (e) {
+            if (e?.file) throw e; // the file can't be read: said below
+            // no thread to be had: as the file is, when it is small enough for that
+            logOnce(`the dial's background picture can't be shrunk here: ${e.message}`);
+            found = s.size > pictures.MAX_BYTES ? { why: pictures.tooBig(s.size, pictures.MAX_BYTES) } : pictures.read(await readFile(file));
+          }
+          ({ picture = null, why = "", note = "" } = found);
+          if (found.pixels) picture = { pixels: found.pixels, width: found.pixels.width, height: found.pixels.height, cuts: new Map() };
+        }
         [entry.mtime, entry.size] = [s.mtimeMs, s.size];
       }
     }
@@ -982,7 +1055,11 @@ async function lookAtPicture(file, entry) {
   if (picture) picture.id = ++pictureSerial;
   const said = entry.why;
   [entry.picture, entry.why] = [picture, why];
-  debug(`background picture: ${picture ? `read, ${picture.mime} ${picture.width}x${picture.height}, ${Math.ceil(entry.size / 1024)} KB` : `not shown: it ${why}`}`);
+  debug(`background picture: ${picture ? `read in ${Date.now() - began} ms, ${Math.ceil(entry.size / 1024)} KB, ${picture.pixels ? `kept at ${picture.width}x${picture.height}` : `${picture.mime} ${picture.width}x${picture.height}, as it is${note ? ` (${note})` : ""}`}` : `not shown: it ${why}`}`);
+  // pictures no dial names any more are let go: a shrunk one is a few megabytes
+  for (const other of pictureFiles.keys()) {
+    if (other !== file && ![...controls.values()].some((c) => c.action === "dial" && pictureFile(c.settings) === other)) pictureFiles.delete(other);
+  }
   if (why && why !== said) logOnce(`the dial's background picture ${why}`);
   for (const [context, control] of controls) {
     if (control.action !== "dial" || pictureFile(control.settings) !== file) continue;
@@ -1005,8 +1082,8 @@ function saveFramings() {
 
 /**
  * The dial turned while its settings say turning zooms or moves the picture. The new framing is
- * drawn at the dial's next look (DIAL_EVERY), not at every tick: each picture sent to HubDeck
- * carries the whole file.
+ * drawn at the dial's next look (DIAL_EVERY), not at every tick: each new framing is a new
+ * picture to cut and to send.
  */
 function adjustPicture(context, d, settings, ticks) {
   const file = pictureFile(settings);

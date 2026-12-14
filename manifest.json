@@ -1,7 +1,7 @@
 {
   "id": "io.github.catjak.kdeconnect",
   "name": "KDE Connect",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "command": "node plugin.js",
   "permissions": [
     "processes",
@@ -603,7 +603,7 @@
           "label": "Background picture: the file's full path (clock and phone faces)",
           "type": "text",
           "default": "",
-          "help": "Type or paste where the picture is, e.g. /home/you/Pictures/dial.jpg or ~/Pictures/dial.jpg; blank for none. In Dolphin, select the file and press Ctrl+Alt+C (Copy Location), then paste here. PNG, JPEG or WebP, up to 500 KB. A small picture is plenty: the dial is 240 pixels across. If the file can't be used, the dial says why for a few seconds."
+          "help": "Type or paste where the picture is, e.g. /home/you/Pictures/dial.jpg or ~/Pictures/dial.jpg; blank for none. In Dolphin, select the file and press Ctrl+Alt+C (Copy Location), then paste here. A PNG or JPEG can be a photo straight from a camera or phone (up to 25 MB): the plugin shrinks it and stands it upright. A WebP is not shrunk: up to 500 KB. If the file can't be used, the dial says why for a few seconds."
         },
         {
           "key": "darken",

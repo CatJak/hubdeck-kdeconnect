@@ -124,9 +124,11 @@ pick again, change what you typed. Adding the region or country narrows the list
 The clock and phone faces can have a picture of yours behind them. The weather, messages, calls
 and the volume ring keep their own backgrounds.
 
-- **Background picture**: the full path of a PNG, JPEG or WebP file, at most 500 KB and about
-  4 million pixels (2560 x 1440 still goes). Type or paste it, e.g. `/home/you/Pictures/dial.jpg`
-  or `~/Pictures/dial.jpg`. In Dolphin, select the file and press Ctrl+Alt+C (Copy Location),
+- **Background picture**: the full path of a PNG, JPEG or WebP file. A PNG or JPEG can be a
+  photo straight from a camera or phone, up to 25 MB and 40 million pixels: the plugin shrinks
+  it itself, and stands a photo upright that the phone stored on its side. A WebP is not
+  shrunk: at most 500 KB and about 4 million pixels (2560 x 1440 still goes). Type or paste the
+  path, e.g. `/home/you/Pictures/dial.jpg` or `~/Pictures/dial.jpg`. In Dolphin, select the file and press Ctrl+Alt+C (Copy Location),
   then paste. Whatever its shape, the picture fills the round screen, with what doesn't fit cut
   off evenly. A file that can't be used is said on the dial for a few seconds and in HubDeck's
   log, and the plain background stays.
@@ -139,10 +141,14 @@ and the volume ring keep their own backgrounds.
   way until it is zoomed. Set it back to *Does its usual job* when the picture sits right. The
   plugin remembers it for that file.
 
-A small picture is the right one: the dial is 240 pixels across, so 480 pixels is plenty even
-zoomed. The plugin puts the file as it is into every picture it sends to HubDeck, and the clock
-with its seconds ring sends one a second, so a big file is work for HubDeck every second. If
-HubDeck feels slower with a picture, use a smaller file or set Motion to still pictures.
+The plugin reads a PNG or JPEG once, on the side, which takes up to a second or two for a very
+big photo; the plain background shows until then. It keeps a small copy and sends HubDeck only
+the 240 x 240 square the dial shows, cut again when you zoom or move the picture. So a big photo
+is no more work for HubDeck than a small one, and it stays sharp zoomed all the way in.
+
+A WebP goes into every picture sent to HubDeck as the file it is, and HubDeck unpacks it again
+for each one; the clock with its seconds ring sends one a second. If HubDeck feels slower with a
+WebP, save it as a PNG or JPEG, or set Motion to still pictures.
 
 ## Limits
 
@@ -157,13 +163,17 @@ HubDeck feels slower with a picture, use a smaller file or set Motion to still p
   at the latest.
 - **There is no city search in the settings.** HubDeck's own weather has a search button there; a
   plugin can't add one, so places are picked on the dial.
-- **A photo stored sideways shows sideways.** Phones often store a photo turned, with a note to
-  show it upright; HubDeck's renderer does not read that note. Save the picture upright in an
-  image editor first.
+- **A WebP stored sideways shows sideways.** Phones often store a photo turned, with a note to
+  show it upright. The plugin follows that note for a JPEG or PNG; a WebP goes to HubDeck as it
+  is, and HubDeck's renderer does not read the note.
 - **The background picture is named by its path, not picked.** HubDeck (0.2.5) gives a plugin
   no setting that opens a file chooser for a picture.
-- **The background picture is not shrunk.** The file goes to HubDeck as it is, which is why it
-  has a size limit. An animated WebP is not taken.
+- **A WebP background is not shrunk.** The file goes to HubDeck as it is, which is why it has a
+  small size limit. An animated WebP is not taken.
+- **A few kinds of JPEG are not read by the plugin**: CMYK colours, 12 bits, arithmetic coding
+  and lossless JPEG. Such a file goes to HubDeck as it is when it is small enough for that (500
+  KB, 4 million pixels), and HubDeck may draw it wrong; a bigger one is refused. Save it as an
+  ordinary JPEG or a PNG.
 
 ## If something doesn't work
 
@@ -209,7 +219,10 @@ opens a page of meteoblue.com in your browser.
 its signals (battery, calls, notifications, phones coming and going) with `busctl monitor`, and
 sends texts with `kdeconnect-cli`. `dial.js` draws the dial's screen as SVG, fitting text with the
 letter widths in `metrics.js`. `picture.js` reads a background picture's kind and size from the
-file's first bytes; the file itself goes into the dial's SVG, and HubDeck's renderer draws it.
+file's first bytes. A PNG or JPEG is read into pixels by `png.js` and `jpeg.js` (the plugin's own
+readers: Node's zlib and nothing else), made smaller by `shrink.js`, and the square the dial shows
+goes into the dial's SVG as a small PNG; `picture-worker.js` does the reading on a thread of its
+own. A WebP goes into the SVG as the file it is, and HubDeck's renderer draws it.
 HubDeck starts the plugin and talks to it over a local WebSocket;
 see HubDeck's [`docs/PLUGINS.md`](https://github.com/Przemotar/hubdeck/blob/main/docs/PLUGINS.md).
 Away mode is remembered in `away.json`, the weather places picked in `places.json` and how each

@@ -1,8 +1,9 @@
 // Drawing the round dial screen (240 x 240): the clock, weather and phone faces, a message, a
 // call, the place picker, and a value ring while something is turned. Pure functions: data in,
 // an SVG data URI out.
-// The clock and phone faces can have a picture behind them: its file goes into the SVG as it is
-// (HubDeck's renderer, resvg, draws a picture held inside a plugin's SVG).
+// The clock and phone faces can have a picture behind them: it goes into the SVG as a file
+// (HubDeck's renderer, resvg, draws a picture held inside a plugin's SVG), either the square the
+// dial shows, cut out by the plugin, or a whole file as it is, which HubDeck then fits.
 //
 // HubDeck draws a plugin's picture with its own font, IBM Plex Sans SemiBold, unless the picture
 // names another the computer has. metrics.js has the letter widths of the fonts the dial offers,
@@ -74,7 +75,7 @@ let RED_DIAL = false;
 let { top: BG_TOP, bottom: BG_BOTTOM, track: TRACK, faint: TRACK_FAINT, muted: MUTED } = BACKGROUNDS.purple;
 /** How much the background picture is darkened (0 to 1), so the face's words read on it. */
 const DARKEN = { none: 0, light: 0.3, medium: 0.5, strong: 0.7 };
-// the picture behind the clock and phone faces, if any ({ id, mime, data, width, height, zoom,
+// the picture behind the clock and phone faces, if any ({ id, mime, data, width, height, fitted, zoom,
 // x, y }), and how much it is darkened
 let PICTURE = null;
 let DARK = DARKEN.medium;
@@ -216,7 +217,8 @@ function frame({ width, height, zoom = 1, x = 0, y = 0 }) {
 function backdrop(dark = DARK) {
   if (!PICTURE) return null;
   const f = frame(PICTURE);
-  const at = `x="${f.x.toFixed(2)}" y="${f.y.toFixed(2)}" width="${f.width.toFixed(2)}" height="${f.height.toFixed(2)}"`;
+  // `fitted`: the file is already the square the dial shows, cut out of a picture of that width and height
+  const at = PICTURE.fitted ? `x="0" y="0" width="${SIZE}" height="${SIZE}"` : `x="${f.x.toFixed(2)}" y="${f.y.toFixed(2)}" width="${f.width.toFixed(2)}" height="${f.height.toFixed(2)}"`;
   const tint = dark > 0 ? `<rect width="${SIZE}" height="${SIZE}" fill="#000000" opacity="${dark}"/>` : "";
   return [`<image href="data:${PICTURE.mime};base64,${PICTURE.data}" ${at} preserveAspectRatio="none"/>${tint}`, `<image data-picture="${PICTURE.id}" ${at}/>${tint}`];
 }

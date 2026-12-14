@@ -3,7 +3,7 @@
 
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, mkdtempSync, writeFileSync } from "node:fs";
-import { deflateSync, crc32 } from "node:zlib";
+import { deflateSync, inflateSync, crc32 } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -150,8 +150,7 @@ const title = (context, want, what) => until(() => titles[context] === want, `${
 const called = (text) => until(() => mockOut.includes(`CALL ${text}`), `the daemon to get "${text}"`);
 
 // ---- pictures for the dial's background ----
-/** A real PNG, w x h, one grey: one bit a pixel, so a big one is still a small file. */
-function png(w, h) {
+function pngFile(w, h, depth, type, rows) {
   const chunk = (type, data) => {
     const body = Buffer.concat([Buffer.from(type), data]);
     const out = Buffer.alloc(body.length + 8);
@@ -163,13 +162,34 @@ function png(w, h) {
   const head = Buffer.alloc(13);
   head.writeUInt32BE(w, 0);
   head.writeUInt32BE(h, 4);
-  head[8] = 1; // bit depth; colour type 0 (grey) and the rest stay 0
-  const rows = Buffer.alloc((Math.ceil(w / 8) + 1) * h, 0xff);
-  for (let y = 0; y < h; y++) rows[y * (Math.ceil(w / 8) + 1)] = 0; // each row's filter: none
+  [head[8], head[9]] = [depth, type];
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", head), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
 }
-// 6 x 4 pixels each, made with Pillow
-const JPEG = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAAEAAYDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDMooorxj6o/9k=";
+/**
+ * A real PNG, w x h, that says where each of its pixels is: red grows from left to right and
+ * green from top to bottom, both from 0 to 255 over the whole picture. What the dial shows of it
+ * tells which part that is.
+ */
+function png(w, h) {
+  const rows = Buffer.alloc((w * 3 + 1) * h); // each row's filter stays 0: none
+  for (let y = 0; y < h; y++) {
+    for (let x = 0, o = y * (w * 3 + 1) + 1; x < w; x++, o += 3) [rows[o], rows[o + 1], rows[o + 2]] = [Math.round((255 * (x + 0.5)) / w), Math.round((255 * (y + 0.5)) / h), 128];
+  }
+  return pngFile(w, h, 8, 2, rows);
+}
+/** A real PNG, w x h, all white: one bit a pixel, so even an enormous one is a small file. */
+function blank(w, h) {
+  const rows = Buffer.alloc((Math.ceil(w / 8) + 1) * h, 0xff);
+  for (let y = 0; y < h; y++) rows[y * (Math.ceil(w / 8) + 1)] = 0;
+  return pngFile(w, h, 1, 0, rows);
+}
+// made with Pillow. 60 x 40, coloured as png() colours: plain, and stored on its side with a
+// camera's note to show it turned a quarter clockwise (EXIF orientation 6)
+const JPEG = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wAARCAAoADwDAREAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD8idH+Hf3f3H/jtf2nXzPzPjMrzjbU6nR/h30/0f8A8dryK+Z+Z+iZXnG2p1OkfDvp/o//AI7XkV8z8z9EyvONtTqdH+HfT/R//Ha8ivmfmfomV5xtqdRpHw76fuP/AB2vIr5n5n6JlecbanU6R8O/u/uP/Ha8ivmfmfomV5xtqdRo/wAO/u/uP/Ha8ivmfmfomV5xtqdHbfDvEI/cf+O15k8z97c+6w+cfulqfMGkfDz7v7j/AMdr9Zr5n5n/ADs5XnG2p1OkfDv7v7j/AMdryK+Z+Z+iZXnG2p1OkfDvp/o//jteRXzPzP0TK8421Oo0j4d9P9H/APHa8ivmfmfomV5xtqdTpHw7+7+4/wDHa8ivmfmfomV5xtqdTpHw7+7+4/8AHa8ivmfmfomV5xtqdRpHw8+7+4/8drya+Z+Z+iZXnG2p0dr8PMQj9x/47XlzzO8tz7nD5x+6Wp8waR8PPu/uP/Ha/Wq+Z+Z/zsZXnG2p1Oj/AA76fuP/AB2vIr5n5n6JlecbanUaP8O+n+j/APjteRXzPzP0TK8421Op0j4d9P8AR/8Ax2vIr5n5n6JlecbanU6P8O+n+j/+O15FfM/M/RMrzjbU6nR/h30/cf8AjteRXzPzP0TK8421Oo0j4efd/cf+O15FfM/M/RMrzjbU6K1+Hn7kfuP/AB2vMnmfvbn3OHzj90tT5h0j4d/d/cf+O1+s18z8z/nYyvONtTqNI+Hf3f3H/jteRXzPzP0TK8421Op0j4d9P3H/AI7XkV8z8z9EyvONtTqdI+HfT/R//Ha8ivmfmfomV5xtqdTpHw76f6P/AOO15FfM/M/RMrzjbU6jSPh30/cf+O15FfM/M/RMrzjbU6nSPh3939x/47XkV8z8z9EyvONtTorb4d/uR+4/8drzJ5n72591h84/dLU+YdI+Hf3f3H/jtfrNfM/M/wCdjK8421Oo0j4d/d/cf+O15NfM/M/RMrzjbU6nSPh3939x/wCO149fM/M/RMrzjbU6nSPh30/0f/x2vJr5n5n6JlecbanUaR8O+n+j/wDjteRXzPzP0TK8421Op0j4d9P3H/jteRXzPzP0TK8421Op0j4d/d/cf+O15FfM/M/RMrzjbU6K1+Hf7kfuf/Ha8ueZ+9ufdYfN/wB0tT//2Q==";
+const JPEG_TURNED = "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";
+// 6 x 4, in CMYK colours, which the plugin does not read itself
+const JPEG_CMYK = "/9j/7gAOQWRvYmUAZAAAAAAA/9sAQwANCQoLCggNCwoLDg4NDxMgFRMSEhMnHB4XIC4pMTAuKS0sMzpKPjM2RjcsLUBXQUZMTlJTUjI+WmFaUGBKUVJP/8AAFAgABAAGBEMRAE0RAFkRAEsRAP/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/aAA4EQwBNAFkASwAAPwDQ+Hf/ACDj/uit3/hEdF/59v5UV6dX/9k=";
+// 6 x 4, made with Pillow
 const WEBP = "UklGRjYAAABXRUJQVlA4ICoAAACQAQCdASoGAAQAAsBMJaACdLoAA5gA/ug4v8W0joVOr/5Z/75PfJwgAAA=";
 const file = (name, bytes) => {
   writeFileSync(join(scratch, name), bytes);
@@ -180,13 +200,57 @@ const settle = (context, settings) => {
   keys[context] = [keys[context][0], { ...keys[context][1], ...settings }];
   toHubDeck({ event: "willAppear", action: keys[context][0], context, settings: keys[context][1] });
 };
-/** The background picture in what the dial shows: its kind and where it sits, or null. */
+/** The pixels of a PNG as the plugin writes it (240 x 240, RGB or RGBA, 8 bits): [r, g, b] at (x, y). */
+function pixelsOf(bytes) {
+  assert.deepEqual([bytes.readUInt32BE(16), bytes.readUInt32BE(20), bytes[24]], [240, 240, 8], "the dial's cut is 240 x 240, 8 bits");
+  const n = bytes[25] === 6 ? 4 : 3;
+  const packed = [];
+  for (let at = 8; at < bytes.length; at += 12 + bytes.readUInt32BE(at)) if (bytes.toString("latin1", at + 4, at + 8) === "IDAT") packed.push(bytes.subarray(at + 8, at + 8 + bytes.readUInt32BE(at)));
+  const raw = inflateSync(Buffer.concat(packed));
+  const [w, stride] = [240 * n, 240 * n + 1];
+  for (let y = 0; y < 240; y++) {
+    const [filter, line] = [raw[y * stride], raw.subarray(y * stride + 1, (y + 1) * stride)];
+    const above = y ? raw.subarray((y - 1) * stride + 1, y * stride) : Buffer.alloc(w);
+    for (let i = 0; i < w; i++) {
+      const [a, b, c] = [i >= n ? line[i - n] : 0, above[i], i >= n ? above[i - n] : 0];
+      const [pa, pb, pc] = [Math.abs(b - c), Math.abs(a - c), Math.abs(a + b - 2 * c)];
+      line[i] += [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][filter];
+    }
+  }
+  return (x, y) => [...raw.subarray(y * stride + 1 + x * n, y * stride + 4 + x * n)];
+}
+/** The straight line through points [at, value]: [slope, value at 0]. */
+function line(points) {
+  const n = points.length;
+  const [mx, my] = [points.reduce((s, p) => s + p[0], 0) / n, points.reduce((s, p) => s + p[1], 0) / n];
+  const slope = points.reduce((s, p) => s + (p[0] - mx) * (p[1] - my), 0) / points.reduce((s, p) => s + (p[0] - mx) ** 2, 0);
+  return [slope, my - slope * mx];
+}
+const looked = { image: "", found: null };
+/**
+ * The background picture in what the dial shows, or null: its kind, how much it is darkened and
+ * where the whole picture sits. `fitted`: the plugin cut the dial's square out of it; where the
+ * whole of it would sit is then worked out from the colours, which png() made say where they are.
+ * `at(x, y)`: the colour of a pixel of that square.
+ */
 const behind = (context) => {
-  const m = images[context]?.match(/<image href="data:image\/(\w+);base64,[A-Za-z0-9+\/=]+" x="([-\d.]+)" y="([-\d.]+)" width="([\d.]+)" height="([\d.]+)" preserveAspectRatio="none"\/>(<rect width="240" height="240" fill="#000000" opacity="([\d.]+)"\/>)?/);
-  return m ? { kind: m[1], x: +m[2], y: +m[3], width: +m[4], height: +m[5], dark: m[7] === undefined ? 0 : +m[7] } : null;
+  if (looked.image === images[context]) return looked.found;
+  const m = images[context]?.match(/<image href="data:image\/(\w+);base64,([A-Za-z0-9+\/=]+)" x="([-\d.]+)" y="([-\d.]+)" width="([\d.]+)" height="([\d.]+)" preserveAspectRatio="none"\/>(<rect width="240" height="240" fill="#000000" opacity="([\d.]+)"\/>)?/);
+  let found = m ? { kind: m[1], fitted: false, x: +m[3], y: +m[4], width: +m[5], height: +m[6], dark: m[8] === undefined ? 0 : +m[8] } : null;
+  if (found?.kind === "png" && found.x === 0 && found.y === 0 && found.width === 240 && found.height === 240) {
+    const at = pixelsOf(Buffer.from(m[2], "base64"));
+    // red / 255 is how far across the whole picture a pixel is: (x + 0.5 - where it starts) / its width
+    const [across, left] = line([...Array(240)].map((_, x) => [x + 0.5, at(x, 120)[0] / 255]));
+    const [down, top] = line([...Array(240)].map((_, y) => [y + 0.5, at(120, y)[1] / 255]));
+    found = { ...found, fitted: true, at, x: -left / across, y: -top / down, width: 1 / across, height: 1 / down };
+  }
+  [looked.image, looked.found] = [images[context], found];
+  return found;
 };
+/** Is the picture as wanted? Where it sits may be a pixel and a half off: it is worked out from colours. */
+const sitsNow = (context, want) => Object.entries(want).every(([k, v]) => (typeof v === "number" && k !== "dark" ? Math.abs(behind(context)?.[k] - v) <= 1.5 : behind(context)?.[k] === v));
 const sits = (context, want, what) =>
-  until(() => Object.entries(want).every(([k, v]) => behind(context)?.[k] === v), `${context}'s picture to be ${JSON.stringify(want)} (${what}); it is ${JSON.stringify(behind(context))}`, 5000);
+  until(() => sitsNow(context, want), `${context}'s picture to be ${JSON.stringify(want)} (${what}); it is ${JSON.stringify(behind(context))}`, 5000);
 
 let passed = 0;
 async function step(name, body) {
@@ -649,7 +713,7 @@ try {
     keys["p3/dial"] = ["dial", { clock: "24", turn: "face", weatherturn: "same", apps: "no-such-app", motion: "no" }];
     settle("p3/dial", { picture: file("wide.png", png(300, 200)) });
     // 300 x 200 fills 240 x 240 at 360 x 240: 60 cut off each side; darkened by half
-    await sits("p3/dial", { kind: "png", x: -60, y: 0, width: 360, height: 240, dark: 0.5 }, "a wide picture");
+    await sits("p3/dial", { kind: "png", fitted: true, x: -60, y: 0, width: 360, height: 240, dark: 0.5 }, "a wide picture");
     assert.match(images["p3/dial"], />\d\d:\d\d</, "the clock is drawn over it");
   });
   await step("the weather face has no picture, the phone face has", async () => {
@@ -662,11 +726,32 @@ try {
   });
   await step("a JPEG and a WebP are taken too, as tall as they are wide", async () => {
     settle("p3/dial", { picture: file("small.jpg", Buffer.from(JPEG, "base64")) });
-    await sits("p3/dial", { kind: "jpeg", x: -60, y: 0, width: 360, height: 240 }, "6 x 4 JPEG");
+    await sits("p3/dial", { fitted: true, x: -60, y: 0, width: 360, height: 240 }, "60 x 40 JPEG");
+    // a WebP goes to HubDeck as it is, and HubDeck fits it
     settle("p3/dial", { picture: `file://${file("small.webp", Buffer.from(WEBP, "base64"))}` });
-    await sits("p3/dial", { kind: "webp", width: 360, height: 240 }, "6 x 4 WebP, named as a file:// address");
+    await sits("p3/dial", { kind: "webp", fitted: false, x: -60, y: 0, width: 360, height: 240 }, "6 x 4 WebP, named as a file:// address");
     settle("p3/dial", { picture: file("tall.png", png(100, 400)) });
-    await sits("p3/dial", { kind: "png", x: 0, y: -360, width: 240, height: 960 }, "a tall picture");
+    await sits("p3/dial", { fitted: true, x: 0, y: -360, width: 240, height: 960 }, "a tall picture");
+  });
+  await step("a big photo is shrunk: the dial is sent only the square it shows", async () => {
+    // 6 million pixels: more than goes to HubDeck as it is
+    settle("p3/dial", { picture: file("photo.png", png(3000, 2000)) });
+    await sits("p3/dial", { fitted: true, x: -60, y: 0, width: 360, height: 240 }, "a 3000 x 2000 picture");
+    assert.ok(images["p3/dial"].length < 300_000, `what the dial is sent stays small (${images["p3/dial"].length} characters)`);
+  });
+  await step("a photo stored on its side is shown upright", async () => {
+    settle("p3/dial", { picture: file("turned.jpg", Buffer.from(JPEG_TURNED, "base64")) });
+    // stored 60 x 40, shown 40 x 60: what was left to right (red) now goes top to bottom, and
+    // what was top to bottom (green) goes right to left
+    const turned = () => {
+      const at = behind("p3/dial")?.at;
+      return at && at(120, 20)[0] < 90 && at(120, 220)[0] > 165 && at(20, 120)[1] > 200 && at(220, 120)[1] < 55;
+    };
+    await until(turned, `the turned JPEG to stand upright; the dial has ${JSON.stringify(behind("p3/dial"))}`, 5000);
+  });
+  await step("a JPEG of a kind the plugin can't read goes as it is, when it is small", async () => {
+    settle("p3/dial", { picture: file("cmyk.jpg", Buffer.from(JPEG_CMYK, "base64")) });
+    await sits("p3/dial", { kind: "jpeg", fitted: false, x: -60, y: 0, width: 360, height: 240 }, "a CMYK JPEG");
   });
   await step("the picture is darkened as much as asked", async () => {
     settle("p3/dial", { picture: join(scratch, "wide.png"), darken: "none" });
@@ -677,16 +762,21 @@ try {
     await sits("p3/dial", { dark: 0.5 }, "back to medium");
   });
   await step("a file too big is not read: the dial says why and shows the plain face", async () => {
-    settle("p3/dial", { picture: file("huge.png", Buffer.concat([png(300, 200), Buffer.alloc(600 * 1024)])) });
-    await shows("p3/dial", "too big", "picture", "KB;", "500");
+    settle("p3/dial", { picture: file("huge.png", Buffer.concat([png(300, 200), Buffer.alloc(26 * 1024 * 1024)])) });
+    await shows("p3/dial", "too big", "picture", "MB;", "25");
     await until(() => /\d\d:\d\d/.test(images["p3/dial"]), "the clock to come back", 7000);
+    assert.equal(behind("p3/dial"), null);
+  });
+  await step("a WebP is not shrunk, so a big one is not taken", async () => {
+    settle("p3/dial", { picture: file("big.webp", Buffer.concat([Buffer.from(WEBP, "base64"), Buffer.alloc(600 * 1024)])) });
+    await shows("p3/dial", "too big for a WebP", "KB;", "WebP", "500");
     assert.equal(behind("p3/dial"), null);
   });
   await step("a file that is no picture, too many pixels, or no file at all: said, and not shown", async () => {
     settle("p3/dial", { picture: file("notes.png", Buffer.from("just some words, named like a picture")) });
     await shows("p3/dial", "not a picture", "not", "PNG,", "JPEG");
-    settle("p3/dial", { picture: file("poster.png", png(4000, 3000)) });
-    await shows("p3/dial", "too many pixels", "many", "pixels", "4000");
+    settle("p3/dial", { picture: file("poster.png", blank(8000, 6000)) });
+    await shows("p3/dial", "too many pixels", "many", "pixels", "8000");
     settle("p3/dial", { picture: join(scratch, "gone.png") });
     await shows("p3/dial", "no such file", "was", "found");
     settle("p3/dial", { picture: "wide.png" });
@@ -739,7 +829,7 @@ try {
     await sits("p3/dial", { x: -96, y: -28.8 }, "moved up by five ticks");
     // the JPEG is as wide as the screen takes: no room up or down until it is zoomed
     settle("p3/dial", { picture: join(scratch, "small.jpg") });
-    await sits("p3/dial", { kind: "jpeg", width: 360 }, "the JPEG, not zoomed");
+    await sits("p3/dial", { fitted: true, width: 360 }, "the JPEG, not zoomed");
     turn("p3/dial", 3);
     await shows("p3/dial", "nowhere to go", "Zoom in to move");
   });
