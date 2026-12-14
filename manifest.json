@@ -1,7 +1,7 @@
 {
   "id": "io.github.catjak.kdeconnect",
   "name": "KDE Connect",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "command": "node plugin.js",
   "permissions": [
     "processes",
@@ -597,6 +597,63 @@
               "Wine red"
             ]
           ]
+        },
+        {
+          "key": "picture",
+          "label": "Background picture (clock and phone faces)",
+          "type": "target",
+          "default": "",
+          "help": "A PNG, JPEG or WebP file up to 500 KB, with its full path, e.g. /home/you/Pictures/dial.jpg; blank for none. The folder button picks a file (the list of apps is not for this setting). A small picture is plenty: the dial is 240 pixels across."
+        },
+        {
+          "key": "darken",
+          "label": "Picture: darken",
+          "type": "select",
+          "default": "medium",
+          "options": [
+            [
+              "none",
+              "Not at all"
+            ],
+            [
+              "light",
+              "A little"
+            ],
+            [
+              "medium",
+              "Medium"
+            ],
+            [
+              "strong",
+              "A lot"
+            ]
+          ],
+          "help": "Darker makes the clock and the words easier to read."
+        },
+        {
+          "key": "adjust",
+          "label": "Picture: turning the dial",
+          "type": "select",
+          "default": "off",
+          "options": [
+            [
+              "off",
+              "Does its usual job"
+            ],
+            [
+              "zoom",
+              "Zooms the picture"
+            ],
+            [
+              "x",
+              "Moves the picture left and right"
+            ],
+            [
+              "y",
+              "Moves the picture up and down"
+            ]
+          ],
+          "help": "To set the picture up: pick one, turn the dial on the clock or phone face until the picture sits right, then set this back to the usual job. It is remembered for that picture."
         },
         {
           "key": "motion",

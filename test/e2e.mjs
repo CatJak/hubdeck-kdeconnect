@@ -2,7 +2,8 @@
 // daemon (test/mock-kdeconnect.py) on a private session bus. Run with `npm test`.
 
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, mkdtempSync } from "node:fs";
+import { existsSync, readFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { deflateSync, crc32 } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -147,6 +148,45 @@ const pressTwice = async (context) => {
 };
 const title = (context, want, what) => until(() => titles[context] === want, `${context} to read ${JSON.stringify(want)} (${what}); it reads ${JSON.stringify(titles[context])}`);
 const called = (text) => until(() => mockOut.includes(`CALL ${text}`), `the daemon to get "${text}"`);
+
+// ---- pictures for the dial's background ----
+/** A real PNG, w x h, one grey: one bit a pixel, so a big one is still a small file. */
+function png(w, h) {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), body.length + 4);
+    return out;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(w, 0);
+  head.writeUInt32BE(h, 4);
+  head[8] = 1; // bit depth; colour type 0 (grey) and the rest stay 0
+  const rows = Buffer.alloc((Math.ceil(w / 8) + 1) * h, 0xff);
+  for (let y = 0; y < h; y++) rows[y * (Math.ceil(w / 8) + 1)] = 0; // each row's filter: none
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", head), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+}
+// 6 x 4 pixels each, made with Pillow
+const JPEG = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAAEAAYDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDMooorxj6o/9k=";
+const WEBP = "UklGRjYAAABXRUJQVlA4ICoAAACQAQCdASoGAAQAAsBMJaACdLoAA5gA/ug4v8W0joVOr/5Z/75PfJwgAAA=";
+const file = (name, bytes) => {
+  writeFileSync(join(scratch, name), bytes);
+  return join(scratch, name);
+};
+/** New settings for a control, as HubDeck sends them when they are changed in its window. */
+const settle = (context, settings) => {
+  keys[context] = [keys[context][0], { ...keys[context][1], ...settings }];
+  toHubDeck({ event: "willAppear", action: keys[context][0], context, settings: keys[context][1] });
+};
+/** The background picture in what the dial shows: its kind and where it sits, or null. */
+const behind = (context) => {
+  const m = images[context]?.match(/<image href="data:image\/(\w+);base64,[A-Za-z0-9+\/=]+" x="([-\d.]+)" y="([-\d.]+)" width="([\d.]+)" height="([\d.]+)" preserveAspectRatio="none"\/>(<rect width="240" height="240" fill="#000000" opacity="([\d.]+)"\/>)?/);
+  return m ? { kind: m[1], x: +m[2], y: +m[3], width: +m[4], height: +m[5], dark: m[7] === undefined ? 0 : +m[7] } : null;
+};
+const sits = (context, want, what) =>
+  until(() => Object.entries(want).every(([k, v]) => behind(context)?.[k] === v), `${context}'s picture to be ${JSON.stringify(want)} (${what}); it is ${JSON.stringify(behind(context))}`, 5000);
 
 let passed = 0;
 async function step(name, body) {
@@ -603,6 +643,111 @@ try {
   await step("away mode: pressed again, it's off", async () => {
     press("keys.9");
     await title("keys.9", "Away mode\noff", "turned off");
+  });
+  // ---- the dial's background picture ----
+  await step("a picture is behind the clock face, filling the round screen", async () => {
+    keys["p3/dial"] = ["dial", { clock: "24", turn: "face", weatherturn: "same", apps: "no-such-app", motion: "no" }];
+    settle("p3/dial", { picture: file("wide.png", png(300, 200)) });
+    // 300 x 200 fills 240 x 240 at 360 x 240: 60 cut off each side; darkened by half
+    await sits("p3/dial", { kind: "png", x: -60, y: 0, width: 360, height: 240, dark: 0.5 }, "a wide picture");
+    assert.match(images["p3/dial"], />\d\d:\d\d</, "the clock is drawn over it");
+  });
+  await step("the weather face has no picture, the phone face has", async () => {
+    turn("p3/dial", 1);
+    await shows("p3/dial", "the weather face", "Weather");
+    assert.equal(behind("p3/dial"), null);
+    turn("p3/dial", 1);
+    await shows("p3/dial", "the phone face", "Battery");
+    await sits("p3/dial", { kind: "png", width: 360 }, "the phone face");
+  });
+  await step("a JPEG and a WebP are taken too, as tall as they are wide", async () => {
+    settle("p3/dial", { picture: file("small.jpg", Buffer.from(JPEG, "base64")) });
+    await sits("p3/dial", { kind: "jpeg", x: -60, y: 0, width: 360, height: 240 }, "6 x 4 JPEG");
+    settle("p3/dial", { picture: `file://${file("small.webp", Buffer.from(WEBP, "base64"))}` });
+    await sits("p3/dial", { kind: "webp", width: 360, height: 240 }, "6 x 4 WebP, named as a file:// address");
+    settle("p3/dial", { picture: file("tall.png", png(100, 400)) });
+    await sits("p3/dial", { kind: "png", x: 0, y: -360, width: 240, height: 960 }, "a tall picture");
+  });
+  await step("the picture is darkened as much as asked", async () => {
+    settle("p3/dial", { picture: join(scratch, "wide.png"), darken: "none" });
+    await sits("p3/dial", { width: 360, dark: 0 }, "not darkened");
+    settle("p3/dial", { darken: "strong" });
+    await sits("p3/dial", { dark: 0.7 }, "darkened a lot");
+    settle("p3/dial", { darken: "medium" });
+    await sits("p3/dial", { dark: 0.5 }, "back to medium");
+  });
+  await step("a file too big is not read: the dial says why and shows the plain face", async () => {
+    settle("p3/dial", { picture: file("huge.png", Buffer.concat([png(300, 200), Buffer.alloc(600 * 1024)])) });
+    await shows("p3/dial", "too big", "picture", "KB;", "500");
+    await until(() => /\d\d:\d\d/.test(images["p3/dial"]), "the clock to come back", 7000);
+    assert.equal(behind("p3/dial"), null);
+  });
+  await step("a file that is no picture, too many pixels, or no file at all: said, and not shown", async () => {
+    settle("p3/dial", { picture: file("notes.png", Buffer.from("just some words, named like a picture")) });
+    await shows("p3/dial", "not a picture", "not", "PNG,", "JPEG");
+    settle("p3/dial", { picture: file("poster.png", png(4000, 3000)) });
+    await shows("p3/dial", "too many pixels", "many", "pixels", "4000");
+    settle("p3/dial", { picture: join(scratch, "gone.png") });
+    await shows("p3/dial", "no such file", "was", "found");
+    settle("p3/dial", { picture: "wide.png" });
+    await shows("p3/dial", "not a full path", "needs", "full", "path");
+    assert.equal(behind("p3/dial"), null);
+  });
+  await step("turning zooms the picture when the settings say so, and it is remembered", async () => {
+    settle("p3/dial", { picture: join(scratch, "wide.png"), adjust: "zoom" });
+    await sits("p3/dial", { width: 360 }, "the picture again");
+    turn("p3/dial", 4);
+    await shows("p3/dial", "zoomed", "Zoom 120%");
+    // not darkened while it is set up; 360 x 240 at 120 %
+    await sits("p3/dial", { x: -96, y: -24, width: 432, height: 288, dark: 0 }, "zoomed by four ticks");
+    await until(() => /\d\d:\d\d/.test(images["p3/dial"]), "the clock to come back", 3000);
+    await sits("p3/dial", { width: 432, dark: 0.5 }, "the clock over the zoomed picture");
+    turn("p3/dial", -100);
+    await shows("p3/dial", "zoomed all the way out", "Zoom 100%");
+    turn("p3/dial", 100);
+    await shows("p3/dial", "zoomed all the way in", "Zoom 400%");
+    turn("p3/dial", -56);
+    await shows("p3/dial", "zoomed back", "Zoom 120%");
+    await until(() => existsSync(join(scratch, "pictures.json")) && JSON.parse(readFileSync(join(scratch, "pictures.json"), "utf8"))[join(scratch, "wide.png")]?.zoom === 120, "the zoom to be saved");
+  });
+  await step("turning moves the picture, as far as it has room", async () => {
+    settle("p3/dial", { adjust: "x" });
+    turn("p3/dial", 5);
+    await shows("p3/dial", "moved right", "Right 20");
+    // 192 to spare across: the middle is -96, a fifth of the way right of it is -76.8
+    await sits("p3/dial", { x: -76.8, y: -24, width: 432 }, "moved right by five ticks");
+    turn("p3/dial", -100);
+    await shows("p3/dial", "moved all the way left", "Left 100");
+    await sits("p3/dial", { x: -192 }, "its right edge at the screen's");
+    turn("p3/dial", 25);
+    await shows("p3/dial", "back in the middle", "Middle");
+    settle("p3/dial", { adjust: "y" });
+    turn("p3/dial", -5);
+    await shows("p3/dial", "moved up", "Up 20");
+    await sits("p3/dial", { x: -96, y: -28.8 }, "moved up by five ticks");
+    // the JPEG is as wide as the screen takes: no room up or down until it is zoomed
+    settle("p3/dial", { picture: join(scratch, "small.jpg") });
+    await sits("p3/dial", { kind: "jpeg", width: 360 }, "the JPEG, not zoomed");
+    turn("p3/dial", 3);
+    await shows("p3/dial", "nowhere to go", "Zoom in to move");
+  });
+  await step("with no picture there is nothing to set up, and turning does its job again once set back", async () => {
+    settle("p3/dial", { picture: "", adjust: "zoom" });
+    turn("p3/dial", 1);
+    await shows("p3/dial", "nothing picked", "Pick a picture first");
+    settle("p3/dial", { picture: join(scratch, "wide.png"), adjust: "off" });
+    await sits("p3/dial", { x: -96, y: -28.8, width: 432 }, "the picture as it was set up");
+    turn("p3/dial", 1);
+    await shows("p3/dial", "the next face", "Weather");
+  });
+  await step("a picture that changed on the disk is read again", async () => {
+    turn("p3/dial", -1);
+    await sits("p3/dial", { width: 432 }, "the clock face again");
+    await sleep(30); // a later date on the file
+    file("wide.png", png(200, 200));
+    // square now: 240 x 240 at 120 %
+    await sits("p3/dial", { x: -24, y: -28.8, width: 288, height: 288 }, "the new picture, still a fifth of the way up");
+    toHubDeck({ event: "willDisappear", action: "dial", context: "p3/dial" });
   });
   await step("the phone going away shows offline", async () => {
     phone("reachable 0");

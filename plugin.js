@@ -8,10 +8,14 @@
 
 const { execFile, spawn } = require("node:child_process");
 const { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } = require("node:fs");
+const { readFile, stat } = require("node:fs/promises");
+const { homedir } = require("node:os");
 const path = require("node:path");
+const { fileURLToPath } = require("node:url");
 const draw = require("./dial.js");
+const pictures = require("./picture.js");
 
-/** Where away mode and the picked weather places are remembered. */
+/** Where away mode, the picked weather places and the pictures' framing are remembered. */
 const STATE_DIR = process.env.KDC_STATE_DIR || __dirname;
 
 const SERVICE = "org.kde.kdeconnect";
@@ -558,7 +562,7 @@ function comeBack() {
 const FACES = ["clock", "weather", "status"];
 /** How often the dial is looked at again: the weather's sky moves at this pace. */
 const DIAL_EVERY = 200;
-/** context -> { face, mode: "idle" | "message", index, touched, overlay: { uri, until }, view, pick, callHidden } */
+/** context -> { face, mode: "idle" | "message", index, touched, overlay: { uri, until }, view, pick, callHidden, framing: { what, until } } */
 const dials = new Map();
 /** context -> the picture last sent */
 const dialShown = new Map();
@@ -566,7 +570,7 @@ const dialShown = new Map();
 function dialOf(context, settings) {
   if (!dials.has(context)) {
     const face = FACES.indexOf(settings?.face ?? "clock");
-    dials.set(context, { face: face < 0 ? 0 : face, mode: "idle", index: 0, touched: 0, overlay: null, view: { hour: 0, mode: 0 }, pick: 0, callHidden: 0 });
+    dials.set(context, { face: face < 0 ? 0 : face, mode: "idle", index: 0, touched: 0, overlay: null, view: { hour: 0, mode: 0 }, pick: 0, callHidden: 0, framing: null });
   }
   return dials.get(context);
 }
@@ -589,7 +593,7 @@ function dialPicture(context, { settings }) {
   const d = dialOf(context, settings);
   const now = Date.now();
   if (d.overlay && d.overlay.until > now) return d.overlay.uri;
-  draw.look(settings);
+  dress(settings);
   const id = resolve(settings);
   const p = id ? phone(id) : null;
   const ringing = dialCall(d, p);
@@ -604,6 +608,8 @@ function dialPicture(context, { settings }) {
   }
   if (d.mode !== "idle") debug(`dial ${context}: mode ${d.mode} -> idle (${notes.length ? `shown ${Math.round((now - d.touched) / 1000)} s of ${stays / 1000}` : "no messages left"})`);
   d.mode = "idle";
+  // the picture being zoomed or moved: shown as it sits, for a moment after the last turn
+  if (d.framing && d.framing.until > now && FACES[d.face] !== "weather") return draw.framing(d.framing.what);
   const waiting = notes.length;
   switch (FACES[d.face]) {
     case "weather": {
@@ -642,7 +648,7 @@ function renderDial(context) {
 function dialOverlay(context, picture, ms = 1500) {
   const d = dials.get(context);
   if (!d) return;
-  draw.look(controls.get(context)?.settings);
+  dress(controls.get(context)?.settings);
   d.overlay = { uri: picture(), until: Date.now() + ms };
   renderDial(context);
 }
@@ -668,7 +674,6 @@ function dialsOnNew(id, noteId) {
 function dialsOnMissed(id, who) {
   for (const [context, { settings }] of dialsOf(id)) {
     dialOf(context, settings);
-    draw.look(settings);
     dialOverlay(context, () => draw.notice(who, "Missed call"), 5000);
   }
 }
@@ -686,7 +691,7 @@ async function dialTurn(context, control, ticks) {
 
 async function dialTurned(context, { settings }, ticks) {
   const d = dialOf(context, settings);
-  draw.look(settings);
+  dress(settings);
   const id = resolve(settings);
   const p = id ? phone(id) : null;
   const notes = dialNotes(p, settings);
@@ -708,6 +713,8 @@ async function dialTurned(context, { settings }, ticks) {
       return renderDial(context);
     }
   }
+  // the picture is being set up: turning zooms or moves it, on the faces that show it
+  if (ADJUSTS.includes(settings?.adjust) && FACES[d.face] !== "weather" && !dialCall(d, p)) return adjustPicture(context, d, settings, ticks);
   switch (settings?.turn ?? "volume") {
     case "volume":
       return systemVolume(context, ticks);
@@ -772,7 +779,7 @@ async function dialPress(context, control) {
 
 async function dialPressed(context, { settings }) {
   const d = dialOf(context, settings);
-  draw.look(settings);
+  dress(settings);
   const id = resolve(settings);
   const p = id ? phone(id) : null;
   const notes = dialNotes(p, settings);
@@ -879,6 +886,141 @@ async function playPause(context) {
     }
   }
   await run("busctl", ["--user", "call", chosen, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlayPause"]);
+}
+
+// ---------- the dial's background picture ----------
+//
+// A file picked in the dial's settings, behind the clock and phone faces. It is only ever read:
+// looked at again every couple of seconds, read again when it changed, never when it is too big.
+// How each picture was zoomed and moved with the dial is remembered in pictures.json.
+
+const PICTURES_FILE = path.join(STATE_DIR, "pictures.json");
+const PICTURES_KEPT = 50;
+const PICTURE_LOOK_EVERY = 2000;
+/** What the "Picture: turning the dial" setting can be, besides off. */
+const ADJUSTS = ["zoom", "x", "y"];
+const [ZOOM_MIN, ZOOM_MAX, ZOOM_STEP, MOVE_STEP] = [100, 400, 5, 4];
+const within = (v, low, high) => Math.min(high, Math.max(low, v));
+/** file -> { zoom (per cent), x, y (-100..100) }: how the picture was zoomed and moved. */
+let framings = {};
+try {
+  const saved = JSON.parse(readFileSync(PICTURES_FILE, "utf8"));
+  for (const [file, f] of Object.entries(saved)) {
+    if ([f?.zoom, f?.x, f?.y].every(Number.isFinite)) framings[file] = { zoom: within(Math.round(f.zoom), ZOOM_MIN, ZOOM_MAX), x: within(Math.round(f.x), -100, 100), y: within(Math.round(f.y), -100, 100) };
+  }
+} catch {
+  // none set up yet
+}
+/** file -> { at, mtime, size, picture, why, loading }: the files looked at, and why one is not shown. */
+const pictureFiles = new Map();
+let pictureSerial = 0;
+
+/** The file the dial's settings name: a path as typed or picked, a file:// address, or ~/... */
+function pictureFile(settings) {
+  let file = String(settings?.picture ?? "").trim().replace(/^"(.*)"$/, "$1");
+  if (file.startsWith("file://")) {
+    try {
+      file = fileURLToPath(file);
+    } catch {
+      // not an address of a file: said below, as any other name that is no full path
+    }
+  }
+  if (file === "~" || file.startsWith("~/")) file = path.join(homedir(), file.slice(1));
+  return file;
+}
+
+/** The dial's background picture with its framing, or null: none picked, not read yet, or not usable. */
+function pictureOf(settings) {
+  const file = pictureFile(settings);
+  if (!file) return null;
+  let entry = pictureFiles.get(file);
+  if (!entry) {
+    entry = { at: 0, mtime: -1, size: -1, picture: null, why: "", loading: false };
+    pictureFiles.set(file, entry);
+    if (pictureFiles.size > 8) pictureFiles.delete(pictureFiles.keys().next().value);
+  }
+  if (!entry.loading && Date.now() - entry.at >= PICTURE_LOOK_EVERY) {
+    lookAtPicture(file, entry).catch((e) => {
+      entry.loading = false;
+      logOnce(`the dial's background picture: ${e.message}`);
+    });
+  }
+  if (!entry.picture) return null;
+  const f = framings[file];
+  return { ...entry.picture, zoom: (f?.zoom ?? 100) / 100, x: f?.x ?? 0, y: f?.y ?? 0 };
+}
+
+/** Draw what follows as this dial's settings ask, its background picture included. */
+function dress(settings) {
+  draw.look(settings, pictureOf(settings));
+}
+
+/** Reads the file if it is new or has changed. The plugin goes on meanwhile: a slow disk holds nothing up. */
+async function lookAtPicture(file, entry) {
+  entry.loading = true;
+  let [picture, why, changed] = [null, "", true];
+  try {
+    if (!path.isAbsolute(file)) why = "needs its full path";
+    else {
+      const s = await stat(file);
+      if (s.mtimeMs === entry.mtime && s.size === entry.size) changed = false;
+      else {
+        if (!s.isFile()) why = "is not a file";
+        else if (s.size > pictures.MAX_BYTES) why = pictures.tooBig(s.size);
+        else ({ picture = null, why = "" } = pictures.read(await readFile(file)));
+        [entry.mtime, entry.size] = [s.mtimeMs, s.size];
+      }
+    }
+  } catch (e) {
+    why = e?.code === "ENOENT" ? "was not found" : `cannot be read (${String(e?.code ?? "error").slice(0, 20)})`;
+    [entry.mtime, entry.size] = [-1, -1];
+  }
+  entry.at = Date.now();
+  entry.loading = false;
+  if (!changed || (!picture && !entry.picture && why === entry.why)) return;
+  if (picture) picture.id = ++pictureSerial;
+  const said = entry.why;
+  [entry.picture, entry.why] = [picture, why];
+  debug(`background picture: ${picture ? `read, ${picture.mime} ${picture.width}x${picture.height}, ${Math.ceil(entry.size / 1024)} KB` : `not shown: it ${why}`}`);
+  if (why && why !== said) logOnce(`the dial's background picture ${why}`);
+  for (const [context, control] of controls) {
+    if (control.action !== "dial" || pictureFile(control.settings) !== file) continue;
+    // said on the dial too, once: a plain background with no word why would be a riddle
+    if (why && why !== said) dialOverlay(context, () => draw.notice(`The picture ${why}`), 5000);
+    else renderDial(context);
+  }
+}
+
+let framingsTimer = null;
+function saveFramings() {
+  clearTimeout(framingsTimer);
+  framingsTimer = null;
+  try {
+    writeFileSync(PICTURES_FILE, JSON.stringify(framings, null, 2));
+  } catch (e) {
+    logOnce(`cannot save the picture's place: ${e.message}`);
+  }
+}
+
+/**
+ * The dial turned while its settings say turning zooms or moves the picture. The new framing is
+ * drawn at the dial's next look (DIAL_EVERY), not at every tick: each picture sent to HubDeck
+ * carries the whole file.
+ */
+function adjustPicture(context, d, settings, ticks) {
+  const file = pictureFile(settings);
+  if (!pictureFiles.get(file)?.picture) return dialOverlay(context, () => draw.notice(file ? "No picture to adjust" : "Pick a picture first"));
+  const what = settings.adjust;
+  const by = Math.trunc(Number(ticks)) || 0;
+  const f = { zoom: 100, x: 0, y: 0, ...framings[file] };
+  if (what === "zoom") f.zoom = within(f.zoom + by * ZOOM_STEP, ZOOM_MIN, ZOOM_MAX);
+  else f[what] = within(f[what] + by * MOVE_STEP, -100, 100);
+  delete framings[file]; // the one set up last is kept longest
+  framings[file] = f;
+  for (const old of Object.keys(framings).slice(0, -PICTURES_KEPT)) delete framings[old];
+  framingsTimer ??= setTimeout(saveFramings, 600); // one write for a run of turns
+  d.framing = { what, until: Date.now() + 1500 };
+  debug(`dial ${context}: picture ${what} -> ${f[what]}`);
 }
 
 // ---------- weather, from Open-Meteo (free, no account), as HubDeck's own weather gets it ----------
@@ -1081,9 +1223,9 @@ function debug(message) {
 /** The dial's settings that are choices, not texts; of the texts only whether they are filled in. */
 function debugSettings(settings) {
   const s = settings ?? {};
-  const choices = ["face", "turn", "press", "weatherturn", "weatherpress", "motion", "font", "color", "intensity", "background", "units", "popup"].filter((k) => s[k] !== undefined).map((k) => `${k}=${String(s[k]).slice(0, 20)}`);
-  const texts = ["phone", "place", "city", "apps"].filter((k) => String(s[k] ?? "").trim()).map((k) => `${k}:set`);
-  const others = Object.keys(s).filter((k) => !["face", "turn", "press", "weatherturn", "weatherpress", "motion", "font", "color", "intensity", "background", "units", "popup", "phone", "place", "city", "apps"].includes(k));
+  const choices = ["face", "turn", "press", "weatherturn", "weatherpress", "motion", "font", "color", "intensity", "background", "darken", "adjust", "units", "popup"].filter((k) => s[k] !== undefined).map((k) => `${k}=${String(s[k]).slice(0, 20)}`);
+  const texts = ["phone", "place", "city", "apps", "picture"].filter((k) => String(s[k] ?? "").trim()).map((k) => `${k}:set`);
+  const others = Object.keys(s).filter((k) => !["face", "turn", "press", "weatherturn", "weatherpress", "motion", "font", "color", "intensity", "background", "darken", "adjust", "units", "popup", "phone", "place", "city", "apps", "picture"].includes(k));
   return [...choices, ...texts, ...(others.length ? [`other keys: ${others.join(",").slice(0, 80)}`] : [])].join(" ") || "none";
 }
 
@@ -1224,6 +1366,7 @@ ws.onmessage = ({ data }) => {
 // HubDeck closed the connection: quit, it starts the plugin again next time
 ws.onclose = () => {
   quitting = true;
+  if (framingsTimer) saveFramings();
   monitor?.kill();
   process.exit(0);
 };

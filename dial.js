@@ -1,6 +1,8 @@
 // Drawing the round dial screen (240 x 240): the clock, weather and phone faces, a message, a
 // call, the place picker, and a value ring while something is turned. Pure functions: data in,
 // an SVG data URI out.
+// The clock and phone faces can have a picture behind them: its file goes into the SVG as it is
+// (HubDeck's renderer, resvg, draws a picture held inside a plugin's SVG).
 //
 // HubDeck draws a plugin's picture with its own font, IBM Plex Sans SemiBold, unless the picture
 // names another the computer has. metrics.js has the letter widths of the fonts the dial offers,
@@ -70,6 +72,12 @@ let [ACCENT, ACCENT_ON, ACCENT_WORDS] = [COLORS.purple[0], INK, COLORS.purple[0]
 // red is the dial's colour: a low charge can't be told by a red ring
 let RED_DIAL = false;
 let { top: BG_TOP, bottom: BG_BOTTOM, track: TRACK, faint: TRACK_FAINT, muted: MUTED } = BACKGROUNDS.purple;
+/** How much the background picture is darkened (0 to 1), so the face's words read on it. */
+const DARKEN = { none: 0, light: 0.3, medium: 0.5, strong: 0.7 };
+// the picture behind the clock and phone faces, if any ({ id, mime, data, width, height, zoom,
+// x, y }), and how much it is darkened
+let PICTURE = null;
+let DARK = DARKEN.medium;
 
 /** How bright a colour ("#rrggbb") is, 0 to 1, and how far apart two are, 1 to 21 (as WCAG counts). */
 function brightness(hex) {
@@ -83,10 +91,13 @@ function contrast(a, b) {
 
 /**
  * Draw what follows as this dial's settings ask: its font, colour, intensity and background.
- * Anything unknown is the dial's own look.
+ * Anything unknown is the dial's own look. `picture`: the file picked as the background of the
+ * clock and phone faces, as picture.js read it, with how it was zoomed and moved.
  */
-function look(settings) {
+function look(settings, picture = null) {
   use(settings?.font);
+  PICTURE = picture;
+  DARK = Object.hasOwn(DARKEN, settings?.darken) ? DARKEN[settings.darken] : DARKEN.medium;
   const tones = Object.hasOwn(COLORS, settings?.color) ? COLORS[settings.color] : COLORS.purple;
   const level = Math.max(0, INTENSITIES.indexOf(settings?.intensity));
   ({ top: BG_TOP, bottom: BG_BOTTOM, track: TRACK, faint: TRACK_FAINT, muted: MUTED } = Object.hasOwn(BACKGROUNDS, settings?.background) ? BACKGROUNDS[settings.background] : BACKGROUNDS.purple);
@@ -168,11 +179,50 @@ function paragraph(s, y, px, color, rows, step, margin) {
 
 // ---------- shapes ----------
 
-function svg(body, background) {
+const dataUri = (doc) => "data:image/svg+xml;base64," + Buffer.from(doc).toString("base64");
+/** The last few faces drawn over a picture: the same face again is not put together again. */
+const DRAWN = new Map();
+
+/** `behind`: the background picture ([its markup, a short stand-in for it]), over the background. */
+function svg(body, background, behind = null) {
   const bg = background ?? `<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${BG_TOP}"/><stop offset="1" stop-color="${BG_BOTTOM}"/></linearGradient></defs><rect width="${SIZE}" height="${SIZE}" fill="url(#bg)"/>`;
-  const doc = `<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">${bg}${body}</svg>`;
-  return "data:image/svg+xml;base64," + Buffer.from(doc).toString("base64");
+  const open = `<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">${bg}`;
+  if (!behind) return dataUri(`${open}${body}</svg>`);
+  // the picture is most of the document: the face is told apart without it
+  const key = `${open}${behind[1]}${body}`;
+  let uri = DRAWN.get(key);
+  if (!uri) {
+    uri = dataUri(`${open}${behind[0]}${body}</svg>`);
+    if (DRAWN.size >= 4) DRAWN.delete(DRAWN.keys().next().value);
+    DRAWN.set(key, uri);
+  }
+  return uri;
 }
+
+/**
+ * Where a picture sits to fill the round screen: `zoom` 1 just fills it (the longer side is cut),
+ * up to 4; `x` and `y` (-100..100) move it within the room it has, 0 is the middle, 100 as far
+ * right or down as it goes. roomX and roomY: how far it can move in all, in pixels.
+ */
+function frame({ width, height, zoom = 1, x = 0, y = 0 }) {
+  const scale = Math.max(SIZE / width, SIZE / height) * Math.min(4, Math.max(1, zoom));
+  const [w, h] = [width * scale, height * scale];
+  const [roomX, roomY] = [w - SIZE, h - SIZE];
+  const share = (v) => Math.min(100, Math.max(-100, v)) / 100;
+  return { x: (-roomX / 2) * (1 - share(x)), y: (-roomY / 2) * (1 - share(y)), width: w, height: h, roomX, roomY };
+}
+
+/** The background picture for svg(), darkened by `dark` (0..1); null when the dial has none. */
+function backdrop(dark = DARK) {
+  if (!PICTURE) return null;
+  const f = frame(PICTURE);
+  const at = `x="${f.x.toFixed(2)}" y="${f.y.toFixed(2)}" width="${f.width.toFixed(2)}" height="${f.height.toFixed(2)}"`;
+  const tint = dark > 0 ? `<rect width="${SIZE}" height="${SIZE}" fill="#000000" opacity="${dark}"/>` : "";
+  return [`<image href="data:${PICTURE.mime};base64,${PICTURE.data}" ${at} preserveAspectRatio="none"/>${tint}`, `<image data-picture="${PICTURE.id}" ${at}/>${tint}`];
+}
+
+/** The quieter words: lighter over a picture, which is never as dark as the plain backgrounds. */
+const quiet = () => (PICTURE ? "#dcd8e6" : MUTED);
 
 /** "3 new" at the top of a face when messages are waiting. */
 function badge(count) {
@@ -211,7 +261,7 @@ function clock(now, { waiting = 0, hour12, seconds = true } = {}) {
   const time = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12 });
   const date = now.toLocaleDateString([], { weekday: "long", day: "numeric", month: "short" });
   const edge = seconds ? ring(now.getSeconds() / 60, { r: 113, wide: 4, track: TRACK_FAINT }) : "";
-  return svg(edge + badge(waiting) + line(140, 66, FG, time, { min: 40, margin: 22 }) + line(174, 17, MUTED, date, { min: 13, margin: 24 }));
+  return svg(edge + badge(waiting) + line(140, 66, FG, time, { min: 40, margin: 22 }) + line(174, 17, quiet(), date, { min: 13, margin: 24 }), undefined, backdrop());
 }
 
 // ---------- the weather, as HubDeck draws its own ----------
@@ -384,7 +434,7 @@ function bars(strength, x, y) {
 }
 
 function status(s, { waiting = 0 } = {}) {
-  if (!s?.connected) return svg(badge(waiting) + line(118, 22, FG, s?.name || "Phone", { min: 15 }) + line(146, 16, MUTED, "Not connected"));
+  if (!s?.connected) return svg(badge(waiting) + line(118, 22, FG, s?.name || "Phone", { min: 15 }) + line(146, 16, quiet(), "Not connected"), undefined, backdrop());
   const b = s.battery;
   const charge = b && b.charge >= 0 ? b.charge : null;
   const low = charge !== null && !b.charging && charge <= (s.low ?? 20);
@@ -392,16 +442,33 @@ function status(s, { waiting = 0 } = {}) {
   const said = low && RED_DIAL;
   const color = charge === null ? TRACK : b.charging ? GOOD : low && !said ? BAD : ACCENT;
   let body = ring(charge === null ? 0 : charge / 100, { color }) + badge(waiting);
-  body += line(waiting ? 66 : 72, 15, MUTED, s.name, { min: 12, margin: 34 });
+  body += line(waiting ? 66 : 72, 15, quiet(), s.name, { min: 12, margin: 34 });
   body += text(C, 138, 50, FG, charge === null ? "?" : `${charge}%`);
-  body += text(C, 162, 15, charge !== null && b.charging ? GOOD : said ? FG : MUTED, charge === null ? "Battery unknown" : b.charging ? "Charging" : said ? "Low battery" : "Battery");
+  body += text(C, 162, 15, charge !== null && b.charging ? GOOD : said ? FG : quiet(), charge === null ? "Battery unknown" : b.charging ? "Charging" : said ? "Low battery" : "Battery");
   if (s.network) {
     const label = cut(s.network.type || "Signal", 14, 70);
     const lw = width(label, 14);
     const x = C - (lw + 6 + 29) / 2;
     body += text(x, 190, 14, FG, label, { anchor: "start" }) + bars(s.network.strength ?? 0, x + lw + 6, 191);
   }
-  return svg(body);
+  return svg(body, undefined, backdrop());
+}
+
+/**
+ * While the background picture is zoomed or moved with the dial: the picture as it sits now,
+ * not darkened, and what was changed (`what`: "zoom", "x" or "y").
+ */
+function framing(what) {
+  if (!PICTURE) return notice("No picture");
+  const f = frame(PICTURE);
+  let caption = `Zoom ${Math.round(PICTURE.zoom * 100)}%`;
+  if (what !== "zoom") {
+    const [room, at, less, more] = what === "x" ? [f.roomX, PICTURE.x, "Left", "Right"] : [f.roomY, PICTURE.y, "Up", "Down"];
+    // a picture that just fills the screen that way has nowhere to go
+    caption = room < 1 ? "Zoom in to move" : at === 0 ? "Middle" : `${at < 0 ? less : more} ${Math.abs(at)}`;
+  }
+  const w = Math.round(width(caption, 15)) + 28;
+  return svg(`<rect x="${C - w / 2}" y="177" width="${w}" height="28" rx="14" fill="#000000" opacity="0.7"/>` + text(C, 196, 15, FG, caption), undefined, backdrop(0));
 }
 
 /** "now", "5 min", "2 h", "3 d" since `at`. */
@@ -458,4 +525,4 @@ function notice(s, title = "") {
   return svg(paragraph(s, y, 19, FG, 3, 25, 22));
 }
 
-module.exports = { use, look, FAMILIES, COLORS, INTENSITIES, BACKGROUNDS, clock, scene, weatherNote, places, status, message, call, value, notice, skyWord, age, clean, cut, room };
+module.exports = { use, look, FAMILIES, COLORS, INTENSITIES, BACKGROUNDS, DARKEN, frame, framing, clock, scene, weatherNote, places, status, message, call, value, notice, skyWord, age, clean, cut, room };

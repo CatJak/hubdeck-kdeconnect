@@ -119,6 +119,31 @@ pick again, change what you typed. Adding the region or country narrows the list
 - **Motion**: the sky moves and the clock's ring counts seconds. Set it to still pictures if you
   prefer, or if it slows HubDeck down.
 
+### Background picture
+
+The clock and phone faces can have a picture of yours behind them. The weather, messages, calls
+and the volume ring keep their own backgrounds.
+
+- **Background picture**: a PNG, JPEG or WebP file, at most 500 KB and about 4 million pixels
+  (2560 x 1440 still goes). Use the folder button to pick it, or type its full path; the list of
+  apps that HubDeck shows under the field is not for this setting. Whatever its shape, the
+  picture fills the round screen, with what doesn't fit cut off evenly. A file that can't be
+  used is said on the dial for a few seconds and in HubDeck's log, and the plain background
+  stays.
+- **Picture: darken**: not at all, a little, medium or a lot, so the clock and the words read
+  on it. A bright picture needs more.
+- **Picture: turning the dial**: to place the picture, set this to *Zooms the picture*, *Moves
+  the picture left and right* or *Moves the picture up and down*, and turn the dial on the clock
+  or phone face. The picture shows as it sits, not darkened, with the zoom (100% to 400%) or how
+  far it was moved. A picture that only just fills the screen one way has nowhere to move that
+  way until it is zoomed. Set it back to *Does its usual job* when the picture sits right. The
+  plugin remembers it for that file.
+
+A small picture is the right one: the dial is 240 pixels across, so 480 pixels is plenty even
+zoomed. The plugin puts the file as it is into every picture it sends to HubDeck, and the clock
+with its seconds ring sends one a second, so a big file is work for HubDeck every second. If
+HubDeck feels slower with a picture, use a smaller file or set Motion to still pictures.
+
 ## Limits
 
 - **Don't bind a double press on the dial next to Phone dial.** HubDeck (0.2.5) never runs a
@@ -132,6 +157,11 @@ pick again, change what you typed. Adding the region or country narrows the list
   at the latest.
 - **There is no city search in the settings.** HubDeck's own weather has a search button there; a
   plugin can't add one, so places are picked on the dial.
+- **A photo stored sideways shows sideways.** Phones often store a photo turned, with a note to
+  show it upright; HubDeck's renderer does not read that note. Save the picture upright in an
+  image editor first.
+- **The background picture is not shrunk.** The file goes to HubDeck as it is, which is why it
+  has a size limit. An animated WebP is not taken.
 
 ## If something doesn't work
 
@@ -165,7 +195,8 @@ Please include that log when you open an issue.
 
 ## Privacy
 
-Everything stays on your computer except the weather. The weather comes from
+Everything stays on your computer except the weather. The background picture is read from your
+disk and handed to HubDeck on this computer; the plugin never changes the file. The weather comes from
 [Open-Meteo](https://open-meteo.com/), free and without an account: the city you type and the
 coordinates of the place picked are sent to it, nothing else. A press set to open the forecast
 opens a page of meteoblue.com in your browser.
@@ -175,10 +206,12 @@ opens a page of meteoblue.com in your browser.
 `plugin.js` talks to the KDE Connect daemon over the D-Bus session bus with `busctl`, listens for
 its signals (battery, calls, notifications, phones coming and going) with `busctl monitor`, and
 sends texts with `kdeconnect-cli`. `dial.js` draws the dial's screen as SVG, fitting text with the
-letter widths in `metrics.js`. HubDeck starts the plugin and talks to it over a local WebSocket;
+letter widths in `metrics.js`. `picture.js` reads a background picture's kind and size from the
+file's first bytes; the file itself goes into the dial's SVG, and HubDeck's renderer draws it.
+HubDeck starts the plugin and talks to it over a local WebSocket;
 see HubDeck's [`docs/PLUGINS.md`](https://github.com/Przemotar/hubdeck/blob/main/docs/PLUGINS.md).
-Away mode is remembered in `away.json` and the weather places picked in `places.json`, in the
-plugin's folder.
+Away mode is remembered in `away.json`, the weather places picked in `places.json` and how each
+background picture was zoomed and moved in `pictures.json`, in the plugin's folder.
 
 The tests run the plugin against a fake HubDeck and a fake KDE Connect daemon on a private
 session bus, so they need no phone. They need `dbus-run-session`, Python 3 and `dbus-next`:
