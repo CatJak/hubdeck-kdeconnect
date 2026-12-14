@@ -2,7 +2,7 @@
 // daemon (test/mock-kdeconnect.py) on a private session bus. Run with `npm test`.
 
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdtempSync, writeFileSync, unlinkSync } from "node:fs";
 import { deflateSync, inflateSync, crc32 } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -78,6 +78,8 @@ const switched = [];
 const feedback = [];
 const opened = [];
 const images = {};
+/** what the plugin put into HubDeck's log */
+const logs = [];
 /** context -> what is told each picture sent for it, while someone watches */
 const watched = {};
 const states = {};
@@ -99,7 +101,10 @@ wss.on("connection", (ws) => {
       states[m.context] = m.state;
       (seenStates[m.context] ??= new Set()).add(m.state);
     }
-    if (m.event === "log") console.log("  plugin log:", m.message);
+    if (m.event === "log") {
+      console.log("  plugin log:", m.message);
+      logs.push(m.message);
+    }
     if (m.event === "getState") ws.send(JSON.stringify({ event: "state", state: { active: "p-main", profiles: [{ id: "p-main", name: "Main" }] } }));
     if (m.event === "switchProfile") switched.push(m.profile);
     if (m.event === "showFeedback") feedback.push(m);
@@ -952,17 +957,28 @@ try {
     assert.ok(changes.length >= 6, `the picture changes: ${JSON.stringify(changes)}`);
     for (let i = 1; i < changes.length; i++) assert.equal(changes[i][1], (changes[i - 1][1] + 1) % 5, `each picture in its turn: ${JSON.stringify(changes)}`);
     const round = changes[5][0] - changes[0][0];
-    assert.ok(Math.abs(round - 2000) <= 250, `a round takes two seconds (${round} ms): ${JSON.stringify(changes)}`);
+    assert.ok(Math.abs(round - 2000) <= 120, `a round takes two seconds (${round} ms): ${JSON.stringify(changes)}`);
   });
-  await step("a GIF faster than the dial keeps its pace: pictures are left out", async () => {
-    // twelve pictures in 0.6 s; the dial shows three in that time: every fourth
+  await step("a GIF of six pictures in 0.72 s shows all six in that time", async () => {
+    // each for 0.12 s: off the dial's own 0.2 s look, so it has a clock of its own
+    settle("p3/dial", { picture: file("six.gif", gif(120, 120, 6, 12)) });
+    await sits("p3/dial", { fitted: true, x: 0, y: 0, width: 240, height: 240 }, "a short GIF");
+    const changes = (await watch("p3/dial", 2600)).slice(1);
+    assert.ok(changes.length >= 13, `the picture changes: ${JSON.stringify(changes)}`);
+    for (let i = 1; i < changes.length; i++) assert.equal(changes[i][1], (changes[i - 1][1] + 1) % 6, `each picture in its turn: ${JSON.stringify(changes)}`);
+    // two rounds, to tell 0.72 s from 0.8
+    const rounds = changes[12][0] - changes[0][0];
+    assert.ok(Math.abs(rounds - 1440) <= 70, `two rounds take 1.44 s (${rounds} ms): ${JSON.stringify(changes)}`);
+  });
+  await step("a GIF faster than ten pictures a second keeps its pace: pictures are left out", async () => {
+    // twelve pictures in 0.6 s; the dial shows six in that time: every second one
     settle("p3/dial", { picture: file("fast.gif", gif(120, 120, 12, 5)) });
-    await sits("p3/dial", { fitted: true, x: 0, y: 0, width: 240, height: 240 }, "a quick GIF");
-    const changes = (await watch("p3/dial", 1700)).slice(1);
-    assert.ok(changes.length >= 6, `the picture changes: ${JSON.stringify(changes)}`);
-    for (let i = 1; i < changes.length; i++) assert.equal(changes[i][1], (changes[i - 1][1] + 4) % 12, `every fourth picture: ${JSON.stringify(changes)}`);
-    const round = changes[3][0] - changes[0][0];
-    assert.ok(Math.abs(round - 600) <= 150, `a round takes 0.6 s (${round} ms): ${JSON.stringify(changes)}`);
+    await until(() => shownOf("p3/dial") % 2 === 0 && shownOf("p3/dial") > 5, "the quick GIF", 3000);
+    const changes = (await watch("p3/dial", 2100)).slice(1);
+    assert.ok(changes.length >= 13, `the picture changes: ${JSON.stringify(changes)}`);
+    for (let i = 1; i < changes.length; i++) assert.equal(changes[i][1], (changes[i - 1][1] + 2) % 12, `every second picture: ${JSON.stringify(changes)}`);
+    const rounds = changes[12][0] - changes[0][0];
+    assert.ok(Math.abs(rounds - 1200) <= 70, `two rounds take 1.2 s (${rounds} ms): ${JSON.stringify(changes)}`);
   });
   await step("with motion off a GIF stands still at its first picture", async () => {
     settle("p3/dial", { picture: join(scratch, "moves.gif"), motion: "no" });
@@ -989,14 +1005,19 @@ try {
     const one = await pictures.load(gif(160, 120, 1, 10));
     assert.deepEqual([one.pixels?.width, one.pixels?.height, one.pixels?.channels, one.moving], [160, 120, 3, undefined], "one picture: a still");
     const two = await pictures.load(gif(160, 120, 2, 50));
-    assert.deepEqual([two.moving.frames.length, two.moving.steps, kind(two.moving.frames[0])], [2, [0, 0, 0, 1, 1], 2], "two pictures, half a second each: the second shows from 0.6 s on");
+    assert.deepEqual([two.moving.frames.length, two.moving.lasts, kind(two.moving.frames[0])], [2, [500, 500], 2], "two pictures, half a second each");
     const clear = await pictures.load(gif(120, 120, 2, 50, { clear: true }));
     assert.deepEqual([clear.pixels.channels, kind(clear.moving.frames[0])], [4, 6], "see-through parts are kept");
     // zoomed in all the way, the dial shows the middle of the picture: nothing see-through there
     assert.equal(kind((await pictures.load(gif(120, 120, 2, 50, { clear: true }), { zoom: 4, x: 0, y: 0 })).moving.frames[0]), 2);
     const long = pictures.paced(Array(300).fill(100)); // half a minute
-    assert.deepEqual([long.steps.length, long.steps.at(-1), long.cut], [100, 198, true], "the first 20 s, a picture every 0.2 s");
-    assert.deepEqual(pictures.paced([100, 100]), { steps: [0, 1], cut: false }, "two quick pictures still take turns");
+    assert.deepEqual([long.shown.length, long.shown.at(-1), long.lasts.at(-1), long.cut], [200, 199, 100, true], "the first 20 s of it");
+    assert.deepEqual(pictures.paced(Array(6).fill(120)), { shown: [0, 1, 2, 3, 4, 5], lasts: Array(6).fill(120), cut: false }, "0.12 s each: all of them, as long as the file says");
+    // 25 a second: every third, 0.12 s each; the last stays until the round's end, which keeps its second
+    assert.deepEqual(pictures.paced(Array(25).fill(40)), { shown: [0, 3, 6, 9, 12, 15, 18, 21], lasts: [120, 120, 120, 120, 120, 120, 120, 160], cut: false });
+    // a picture that stays long is not left out for one that flashes by just before it
+    assert.deepEqual(pictures.paced([500, 20, 20, 20, 500, 30]), { shown: [0, 1, 4], lasts: [500, 100, 490], cut: false });
+    assert.deepEqual(pictures.paced([20, 20]), { shown: [0, 1], lasts: [100, 100], cut: false }, "two pictures quicker than the dial still take turns");
     // the file ends inside its third picture: the two that are whole play
     const whole = gif(160, 120, 3, 50);
     const short = await pictures.load(whole.subarray(0, whole.length - 2000));
@@ -1028,6 +1049,27 @@ try {
   await step("the debug log is written only when it is switched on", () => {
     assert.equal(existsSync(join(scratch, "debug.log")), process.env.KDC_DEBUG === "1");
   });
+  if (process.env.KDC_DEBUG !== "1") {
+    await step("a file named debug.txt switches the debug log on while the plugin runs, and deleting it switches it off", async () => {
+      const log = () => (existsSync(join(scratch, "debug.log")) ? readFileSync(join(scratch, "debug.log"), "utf8") : "");
+      file("debug.txt", "");
+      await until(() => log().includes(`debug log switched on: version ${manifest.version}`), "the debug log to start", 5000);
+      assert.ok(logs.some((l) => l.includes("debug log switched on")), "said in HubDeck's log too");
+      // what became of a picture read before the log was on is said now
+      assert.match(log(), /background picture, read earlier: not shown: it can't be read \(no picture in it\)/);
+      press("keys.3");
+      await until(() => log().includes("received keyUp"), "what HubDeck sends to be written down");
+      unlinkSync(join(scratch, "debug.txt"));
+      await until(() => log().includes("debug log switched off"), "the debug log to stop", 5000);
+      const written = log();
+      press("keys.3");
+      await sleep(400);
+      assert.equal(log(), written, "nothing more is written");
+      // a file named just "debug" does the same
+      file("debug", "");
+      await until(() => log().split("debug log switched on").length === 3, "the debug log to start again", 5000);
+    });
+  }
   console.log(`\nall ${passed} passed`);
 } catch (e) {
   console.error(`\nnot ok - after ${passed} passed: ${e.message}`);

@@ -3,7 +3,7 @@
 // quickly (png.js and jpeg.js read the pixels, shrink.js makes them fewer). A WebP, and a PNG or
 // JPEG of a kind those can't read, goes to HubDeck as it is; but not a JPEG in CMYK colours,
 // which HubDeck draws as grey stripes. A GIF that moves (gif.js reads it) becomes the dial's
-// squares, one for each fifth of a second it plays. Pure functions: bytes in, facts or pixels out.
+// squares, each with how long it shows. Pure functions: bytes in, facts or pixels out.
 
 "use strict";
 
@@ -32,8 +32,8 @@ const KEPT_SIDE = DIAL * 4;
 const KEPT_PIXELS = 2_800_000;
 /** A GIF's whole screen is in memory while it is read: no more pixels than this. */
 const MAX_GIF_PIXELS = 8_000_000;
-/** A GIF that moves: how long each of the dial's pictures of it stays (ms), and how much of it is played. */
-const STEP = 200;
+/** A GIF that moves: the shortest any of the dial's pictures of it stays (ms), and how much of it is played. */
+const PACE = 100;
 const PLAYED = 20_000;
 
 const ascii = (bytes, at, n) => bytes.toString("latin1", at, at + n);
@@ -174,10 +174,12 @@ function solid(picture) {
 }
 
 /**
- * Which of a GIF's pictures the dial shows, one every STEP: `delays` is how long each shows in
- * the file (ms). Returns the file's picture for each of the dial's steps through one round, and
- * `cut`: the file plays longer than PLAYED, and only that much of it is taken. A round takes
- * the whole number of steps nearest to its length, so a short one plays a little fast or slow.
+ * Which of a GIF's pictures the dial shows, and for how long: `delays` is how long each shows in
+ * the file (ms). Returns `shown` (the file's pictures that are shown, by their number), `lasts`
+ * (how long each of those stays, ms) and `cut`: the file plays longer than PLAYED, and only that
+ * much of it is taken. Each picture comes when the file says and a round takes as long as in the
+ * file; where the file's pictures follow each other faster than PACE, some are left out and
+ * the one before stays that much longer.
  */
 function paced(delays) {
   const starts = [];
@@ -189,27 +191,41 @@ function paced(delays) {
   }
   const cut = length > PLAYED || starts.length < delays.length;
   length = Math.min(length, PLAYED);
-  // two pictures that change faster than the dial does still take turns
-  const n = Math.max(Math.round(length / STEP), Math.min(starts.length, 2), 1);
-  const steps = [];
-  for (let k = 0, i = 0; k < n; k++) {
-    const at = (k * length) / n;
-    while (i + 1 < starts.length && starts[i + 1] <= at) i++;
-    steps.push(i);
+  if (!starts.length) return { shown: [], lasts: [], cut };
+  const ends = (i) => (i + 1 < starts.length ? starts[i + 1] : length);
+  const [shown, at] = [[0], [0]]; // at: when each of them comes
+  for (let c = 0; ; ) {
+    const next = at.at(-1) + PACE; // the soonest the dial changes again
+    if (next >= length) break;
+    while (c + 1 < starts.length && starts[c + 1] <= next) c++; // the file's picture at that moment
+    // it is shown if it only now comes, or came a little before and stays a while yet; a
+    // picture all but over by then is left out for the one after it, which comes on its own time
+    if (c !== shown.at(-1) && (starts[c] === next || ends(c) - next >= PACE)) at.push(next);
+    else if (++c < starts.length) at.push(starts[c]);
+    else break;
+    shown.push(c);
   }
-  return { steps, cut };
+  // a last picture that would only flash by before the round starts again is left out too
+  if (shown.length > 1 && length - at.at(-1) < PACE) [shown.length, at.length] = [shown.length - 1, at.length - 1];
+  // pictures that all go by faster than the dial changes still take turns: the first and the
+  // one half a round on, half a round each (no round is shorter than two PACEs)
+  if (shown.length < 2 && starts.length > 1) {
+    const half = Math.max(PACE, length / 2);
+    return { shown: [0, Math.max(1, starts.findLastIndex((t) => t <= length / 2))], lasts: [half, half], cut };
+  }
+  return { shown, lasts: at.map((t, k) => (k + 1 < at.length ? at[k + 1] : length) - t), cut };
 }
 
 /**
  * A GIF's bytes -> { pixels } (its first picture, shrunk as a still one is) and, when it moves,
- * { moving: { frames, steps, every } }: the dial's squares of it as PNG files (base64), cut for
- * `framing`, which of them shows at each step of a round, and how long a step is (ms).
+ * { moving: { frames, lasts } }: the dial's squares of it as PNG files (base64), cut for
+ * `framing`, in the order they show, and how long each stays (ms).
  */
 function moving(bytes, framing) {
-  const { steps, cut: cutShort } = paced(gif.delays(bytes));
-  const wanted = new Set(steps);
-  const last = steps.at(-1) ?? 0;
-  const [frames, of] = [[], new Map()]; // of: the file's picture -> which of `frames` it became
+  const { shown, lasts, cut: cutShort } = paced(gif.delays(bytes));
+  const wanted = new Set(shown);
+  const last = shown.at(-1) ?? 0;
+  const frames = [];
   let pixels = null;
   gif.play(bytes, (screen, index) => {
     const { width, height } = screen;
@@ -217,16 +233,15 @@ function moving(bytes, framing) {
       const to = keptSize(width, height);
       pixels = solid(cut(screen, { x: 0, y: 0, width, height }, to.width, to.height));
     }
-    if (steps.length > 1 && wanted.has(index)) {
+    if (shown.length > 1 && wanted.has(index)) {
       const part = seen(width, height, framing);
-      of.set(index, frames.length);
       frames.push(png.encode(solid(cut(screen, { x: part.x, y: part.y, width: part.size, height: part.size }, DIAL, DIAL))).toString("base64"));
     }
-    return steps.length > 1 && index < last;
+    return shown.length > 1 && index < last;
   });
   if (frames.length < 2) return { pixels };
-  // pictures the file ends before: the last one that is whole stays
-  return { pixels, moving: { frames, steps: steps.map((i) => of.get(i) ?? frames.length - 1), every: STEP, cut: cutShort } };
+  // the file ended before some of its pictures were whole: the round is the ones that are
+  return { pixels, moving: { frames, lasts: lasts.slice(0, frames.length), cut: cutShort } };
 }
 
 /**
@@ -267,4 +282,4 @@ function dialCut(pixels, part) {
   return png.encode(cut(pixels, { x: part.x, y: part.y, width: part.size, height: part.size }, DIAL, DIAL));
 }
 
-module.exports = { read, load, shrunk, kind, dialCut, seen, paced, keptSize, tooBig, MAX_BYTES, MAX_PIXELS, MAX_FILE, MAX_READ_PIXELS, MAX_GIF_PIXELS, DIAL, STEP, PLAYED };
+module.exports = { read, load, shrunk, kind, dialCut, seen, paced, keptSize, tooBig, MAX_BYTES, MAX_PIXELS, MAX_FILE, MAX_READ_PIXELS, MAX_GIF_PIXELS, DIAL, PACE, PLAYED };

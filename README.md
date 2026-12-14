@@ -151,15 +151,16 @@ A WebP goes into every picture sent to HubDeck as the file it is, and HubDeck un
 for each one; the clock with its seconds ring sends one a second. If HubDeck feels slower with a
 WebP, save it as a PNG or JPEG, or set Motion to still pictures.
 
-A GIF that moves plays behind the clock and phone faces, at the speed its file says and round
-and round, whatever the file says about stopping. The dial is sent a new picture five times a
-second at most, so a GIF with more pictures than that has some left out, and a very short round
-plays a little faster or slower than in a browser. Of a GIF longer than 20 seconds, the first 20
-play. The plugin reads the file once, on the side, into the squares the dial shows; after you
-zoom or move it, the first picture stands still for a second or two while they are cut again.
-With Motion set to still pictures, the first picture stays. A moving picture is more work for
-HubDeck than a still one: five pictures a second instead of one. If HubDeck feels slower with
-it, set Motion to still pictures.
+A GIF that moves plays behind the clock and phone faces, round and round, whatever the file
+says about stopping. Each picture comes when the file says and a round takes as long as in the
+file. The dial is sent a new picture ten times a second at most, so a GIF with more pictures
+than that has some left out: one of 25 a second shows every third. (A round shorter than 0.2
+seconds takes 0.2.) Of a GIF longer than 20 seconds, the first 20 play. The plugin reads the
+file once, on the side, into the squares the dial shows; after you zoom or move it, the first
+picture stands still for a second or two while they are cut again. With Motion set to still
+pictures, the first picture stays. A moving picture is more work for HubDeck than a still one:
+up to ten pictures a second instead of one. If HubDeck feels slower with it, set Motion to
+still pictures.
 
 ## Limits
 
@@ -204,19 +205,23 @@ it, set Motion to still pictures.
    grep -h "io.github.catjak.kdeconnect" ~/.local/share/dev.hubdeck.app/logs/hubdeck*.log | tail -n 50
    ```
 
-3. For a problem with the dial, turn on the plugin's debug log, restart HubDeck, do the thing
-   that fails, and read the log:
+3. For a problem with the dial, turn on the plugin's debug log, do the thing that fails, and
+   read the log. The log is on while a file named `debug.txt` (or just `debug`) is in the
+   plugin's folder; an empty file will do, made in a file manager or with:
 
    ```bash
-   touch ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/debug
+   touch ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/debug.txt
    ```
 
    ```bash
    cat ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/debug.log
    ```
 
-   It records what HubDeck sent and what the dial did with it: events, settings' choices and
-   counts, never message texts, names or cities. Delete the `debug` file to turn it off.
+   No restart is needed: the plugin notices the file within a few seconds, and `debug.log`
+   then starts with a line "debug log switched on" and the plugin's version. If that line
+   does not come, the file is not in the plugin's folder or has another name. The log records
+   what HubDeck sent and what the dial did with it: events, settings' choices and counts,
+   never message texts, names or cities. Delete the file to turn it off.
 
 Please include that log when you open an issue.
 
@@ -238,8 +243,8 @@ file's first bytes. A PNG or JPEG is read into pixels by `png.js` and `jpeg.js` 
 readers: Node's zlib and nothing else), made smaller by `shrink.js`, and the square the dial shows
 goes into the dial's SVG as a small PNG; `picture-worker.js` does the reading on a thread of its
 own. A GIF is read by `gif.js`, also the plugin's own; one that moves becomes the dial's squares
-on that thread, one for each fifth of a second of a round, and the dial is sent the next at each
-look. A WebP goes into the SVG as the file it is, and HubDeck's renderer draws it.
+on that thread, each with how long the file shows it, and a timer of its own sends the dial the
+next when it is due. A WebP goes into the SVG as the file it is, and HubDeck's renderer draws it.
 HubDeck starts the plugin and talks to it over a local WebSocket;
 see HubDeck's [`docs/PLUGINS.md`](https://github.com/Przemotar/hubdeck/blob/main/docs/PLUGINS.md).
 Away mode is remembered in `away.json`, the weather places picked in `places.json` and how each

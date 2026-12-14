@@ -897,8 +897,9 @@ async function playPause(context) {
 // A PNG or JPEG is read into pixels and shrunk on a thread of its own (picture-worker.js), and
 // the square the dial shows is cut out of that here, as a small PNG, each time the picture is
 // zoomed or moved. A WebP goes to HubDeck as it is. A GIF that moves is read on that thread into
-// the dial's squares, one for each look at the dial (DIAL_EVERY), and read again once it was
-// zoomed or moved; until then its first picture stands still, as any still picture would.
+// the dial's squares, each with how long the file shows it; a timer of its own (playMoving) puts
+// the next one on the dial when it is due. It is read again once it was zoomed or moved; until
+// then its first picture stands still, as any still picture would.
 // How each picture was zoomed and moved with the dial is remembered in pictures.json.
 
 const PICTURES_FILE = path.join(STATE_DIR, "pictures.json");
@@ -929,13 +930,11 @@ try {
  * not shown; `turned`: when the dial last zoomed or moved it. `picture`: { id, mime, data, width,
  * height } to go as it is, or { pixels, width, height, cuts } for one that was shrunk: its pixels,
  * and the squares cut out of it for the dial. A GIF that moves has `moving` too: { key, frames,
- * steps, every }: the framing its squares were cut for, the squares ({ id, mime, data }), which
- * of them shows at each step of a round, and how long a step is (ms).
+ * lasts, at, until }: the framing its squares were cut for, the squares in the order they show
+ * ({ id, mime, data }), how long each stays (ms), which one shows now and until when.
  */
 const pictureFiles = new Map();
 let pictureSerial = 0;
-/** How often the dial was looked at: a moving picture goes on by one step with each look. */
-let dialLooks = 0;
 
 /** How a file's picture is zoomed and moved, as dial.js and picture.js take it. */
 function framingOf(file) {
@@ -985,8 +984,7 @@ function pictureOf(settings) {
   const { pixels, width, height, moving } = entry.picture;
   if (moving && moving.key === framingKey(framing)) {
     // with motion off, the first picture stays
-    const step = moves(settings) ? Math.floor((dialLooks * DIAL_EVERY) / moving.every) % moving.steps.length : 0;
-    return { ...moving.frames[moving.steps[step]], width, height, ...framing, fitted: true };
+    return { ...moving.frames[moves(settings) ? moving.at : 0], width, height, ...framing, fitted: true };
   }
   return pixels ? { ...dialCut(entry.picture, framing), width, height, ...framing, fitted: true } : { ...entry.picture, ...framing };
 }
@@ -1001,6 +999,50 @@ function dialCut(picture, framing) {
     picture.cuts.set(key, cut);
   }
   return cut;
+}
+
+/** The timer that waits for the next picture of a moving one to be due; null when none is waited for. */
+let movingTimer = null;
+
+/**
+ * Moves a moving picture on to what shows at `now`; true when that is another one than before.
+ * Pictures that were due while the plugin was busy are left out, so a round keeps its length;
+ * after a long halt (the computer slept) it goes on from where it stood.
+ */
+function moveOn(moving, now) {
+  if (!moving.until) {
+    moving.until = now + moving.lasts[moving.at]; // just read: its first picture's time starts
+    return false;
+  }
+  if (now < moving.until) return false;
+  for (let i = 0; i < moving.frames.length && now >= moving.until; i++) {
+    moving.at = (moving.at + 1) % moving.frames.length;
+    moving.until += moving.lasts[moving.at];
+  }
+  if (now >= moving.until) moving.until = now + moving.lasts[moving.at];
+  return true;
+}
+
+/**
+ * The moving pictures' own clock: puts the picture that is due on each dial that shows one and
+ * has motion on, and waits for the next. With no such dial it stops; the dial's regular look
+ * starts it again.
+ */
+function playMoving() {
+  clearTimeout(movingTimer);
+  movingTimer = null;
+  const now = Date.now();
+  const moved = new Map(); // a moving picture -> did it change (two dials may show the same file)
+  let next = Infinity;
+  for (const [context, control] of controls) {
+    if (control.action !== "dial" || !moves(control.settings)) continue;
+    const moving = pictureFiles.get(pictureFile(control.settings))?.picture?.moving;
+    if (!moving) continue;
+    if (!moved.has(moving)) moved.set(moving, moveOn(moving, now));
+    if (moved.get(moving)) renderDial(context);
+    next = Math.min(next, moving.until);
+  }
+  if (next < Infinity) movingTimer = setTimeout(playMoving, Math.max(1, next - Date.now()));
 }
 
 /** One file is read at a time: the next waits for this. */
@@ -1066,9 +1108,9 @@ async function lookAtPicture(file, entry) {
           ({ picture = null, why = "", note = "" } = found);
           if (found.pixels) picture = { pixels: found.pixels, width: found.pixels.width, height: found.pixels.height, cuts: new Map() };
           if (found.pixels && found.moving) {
-            const { frames, steps, every, cut } = found.moving;
-            picture.moving = { key: framingKey(framing), steps, every, frames: frames.map((data) => ({ id: ++pictureSerial, mime: "image/png", data })) };
-            note = `moving: ${frames.length} pictures for ${(steps.length * every) / 1000} s${cut ? `, the file's first ${pictures.PLAYED / 1000} s` : ""}`;
+            const { frames, lasts, cut } = found.moving;
+            picture.moving = { key: framingKey(framing), lasts, at: 0, until: 0, frames: frames.map((data) => ({ id: ++pictureSerial, mime: "image/png", data })) };
+            note = `moving: ${frames.length} pictures for ${lasts.reduce((sum, ms) => sum + ms, 0) / 1000} s${cut ? `, the file's first ${pictures.PLAYED / 1000} s` : ""}`;
           }
         }
         [entry.mtime, entry.size] = [s.mtimeMs, s.size];
@@ -1084,7 +1126,9 @@ async function lookAtPicture(file, entry) {
   if (picture) picture.id = ++pictureSerial;
   const said = entry.why;
   [entry.picture, entry.why] = [picture, why];
-  debug(`background picture: ${picture ? `read in ${Date.now() - began} ms, ${Math.ceil(entry.size / 1024)} KB, ${picture.pixels ? `kept at ${picture.width}x${picture.height}${picture.moving ? `, ${note}` : ""}` : `${picture.mime} ${picture.width}x${picture.height}, as it is${note ? ` (${note})` : ""}`}` : `not shown: it ${why}`}`);
+  // what became of it, for the debug log: now, and again when the log is switched on later
+  entry.said = picture ? (picture.pixels ? `kept at ${picture.width}x${picture.height}${picture.moving ? `, ${note}` : ""}` : `${picture.mime} ${picture.width}x${picture.height}, as it is${note ? ` (${note})` : ""}`) : `not shown: it ${why}`;
+  debug(`background picture: ${picture ? `read in ${Date.now() - began} ms, ${Math.ceil(entry.size / 1024)} KB, ` : ""}${entry.said}`);
   // pictures no dial names any more are let go: a shrunk one is a few megabytes
   for (const other of pictureFiles.keys()) {
     if (other !== file && ![...controls.values()].some((c) => c.action === "dial" && pictureFile(c.settings) === other)) pictureFiles.delete(other);
@@ -1279,9 +1323,10 @@ async function fetchJson(url) {
   return r.json();
 }
 
-// the clock, the sky moving, a moving picture, the pop-up running out, the volume ring fading
+// the clock, the sky moving, the pop-up running out, the volume ring fading; a moving picture
+// has a clock of its own, which is started here when there is one to play
 setInterval(() => {
-  dialLooks++;
+  if (!movingTimer) playMoving();
   for (const [context, { action }] of controls) if (action === "dial") renderDial(context);
 }, DIAL_EVERY);
 
@@ -1300,11 +1345,17 @@ function log(message) {
 }
 
 // ---------- debug log: what HubDeck sends and what the dial does with it ----------
-// Off unless a file named `debug` is in the plugin's folder (or KDC_DEBUG=1) when the plugin
-// starts. Every line goes to HubDeck's log and to debug.log next to the remembered places. No
-// texts from the settings, no messages, no names: only events, contexts, choices and counts.
+// On while a file named `debug` or `debug.txt` is in the plugin's folder (or with KDC_DEBUG=1):
+// the folder is looked at every few seconds, so making or deleting the file switches the log
+// while the plugin runs, and each switch is said in HubDeck's log. Every line goes to HubDeck's
+// log and to debug.log next to the remembered places. No texts from the settings, no messages,
+// no names: only events, contexts, choices and counts.
 
-const DEBUG = process.env.KDC_DEBUG === "1" || existsSync(path.join(STATE_DIR, "debug"));
+/** The files that switch the log on: a file manager or an editor may add ".txt" to a new file's name. */
+const DEBUG_NAMES = ["debug", "debug.txt"];
+const DEBUG_LOOK_EVERY = 3000;
+const debugAsked = () => process.env.KDC_DEBUG === "1" || DEBUG_NAMES.some((name) => existsSync(path.join(STATE_DIR, name)));
+let DEBUG = debugAsked();
 const DEBUG_FILE = path.join(STATE_DIR, "debug.log");
 const DEBUG_FILE_MAX = 1_000_000;
 
@@ -1367,14 +1418,34 @@ function weatherPeek(settings) {
   return s.error ? "search-error" : "unknown";
 }
 
-for (const what of DEBUG ? ["uncaughtException", "unhandledRejection"] : []) {
-  process.on(what, (e) => {
+/** While the log is on, what ends the plugin is put on record. */
+const crashes = ["uncaughtException", "unhandledRejection"].map((what) => [
+  what,
+  (e) => {
     // the plugin ends as it would without this, and HubDeck starts it again; the reason is on record
     debugFile(`${what}: ${e?.stack ?? e}`);
     console.error(e);
     process.exit(1);
-  });
-}
+  },
+]);
+const debugStarted = () => `version ${require("./manifest.json").version}, node ${process.version}, pid ${process.pid}`;
+if (DEBUG) for (const [what, record] of crashes) process.on(what, record);
+// the debug file made or deleted while the plugin runs
+setInterval(() => {
+  const asked = debugAsked();
+  if (asked === DEBUG) return;
+  if (asked) {
+    DEBUG = true;
+    for (const [what, record] of crashes) process.on(what, record);
+    debug(`debug log switched on: ${debugStarted()}; it is written to debug.log in the plugin's folder`);
+    // what was read before the log was on
+    for (const entry of pictureFiles.values()) if (entry.said) debug(`background picture, read earlier: ${entry.said}`);
+  } else {
+    debug("debug log switched off");
+    DEBUG = false;
+    for (const [what, record] of crashes) process.off(what, record);
+  }
+}, DEBUG_LOOK_EVERY);
 
 const logged = new Set();
 /** Logs a problem the first time it happens, not on every refresh. */
@@ -1387,7 +1458,7 @@ function logOnce(message) {
 
 ws.onopen = () => {
   send({ event: "register", plugin: pluginId, token });
-  debug(`started: version ${require("./manifest.json").version}, node ${process.version}, pid ${process.pid}`);
+  debug(`started: ${debugStarted()}; the debug log is on, written to debug.log in the plugin's folder`);
   startMonitor();
   refreshPhones();
   setInterval(refreshPhones, 60_000); // in case a change went unannounced
