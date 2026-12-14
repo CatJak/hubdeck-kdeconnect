@@ -124,12 +124,12 @@ pick again, change what you typed. Adding the region or country narrows the list
 The clock and phone faces can have a picture of yours behind them. The weather, messages, calls
 and the volume ring keep their own backgrounds.
 
-- **Background picture**: a PNG, JPEG or WebP file, at most 500 KB and about 4 million pixels
-  (2560 x 1440 still goes). Use the folder button to pick it, or type its full path; the list of
-  apps that HubDeck shows under the field is not for this setting. Whatever its shape, the
-  picture fills the round screen, with what doesn't fit cut off evenly. A file that can't be
-  used is said on the dial for a few seconds and in HubDeck's log, and the plain background
-  stays.
+- **Background picture**: the full path of a PNG, JPEG or WebP file, at most 500 KB and about
+  4 million pixels (2560 x 1440 still goes). Type or paste it, e.g. `/home/you/Pictures/dial.jpg`
+  or `~/Pictures/dial.jpg`. In Dolphin, select the file and press Ctrl+Alt+C (Copy Location),
+  then paste. Whatever its shape, the picture fills the round screen, with what doesn't fit cut
+  off evenly. A file that can't be used is said on the dial for a few seconds and in HubDeck's
+  log, and the plain background stays.
 - **Picture: darken**: not at all, a little, medium or a lot, so the clock and the words read
   on it. A bright picture needs more.
 - **Picture: turning the dial**: to place the picture, set this to *Zooms the picture*, *Moves
@@ -160,6 +160,8 @@ HubDeck feels slower with a picture, use a smaller file or set Motion to still p
 - **A photo stored sideways shows sideways.** Phones often store a photo turned, with a note to
   show it upright; HubDeck's renderer does not read that note. Save the picture upright in an
   image editor first.
+- **The background picture is named by its path, not picked.** HubDeck (0.2.5) gives a plugin
+  no setting that opens a file chooser for a picture.
 - **The background picture is not shrunk.** The file goes to HubDeck as it is, which is why it
   has a size limit. An animated WebP is not taken.
 

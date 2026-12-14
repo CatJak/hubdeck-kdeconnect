@@ -105,7 +105,7 @@ wss.on("connection", (ws) => {
 const plugin = spawn("node", [join(root, "plugin.js")], {
   cwd: root,
   stdio: ["ignore", "inherit", "inherit"],
-  env: { ...process.env, PATH: `${join(here, "bin")}:${process.env.PATH}`, FAKE_CLI_LOG: cliLog, FAKE_LOGINCTL_LOG: join(scratch, "loginctl.log"), KDC_STATE_DIR: scratch, FAKE_WPCTL_STATE: join(scratch, "volume"), KDC_GEOCODING_URL: `${weatherBase}/search`, KDC_FORECAST_URL: `${weatherBase}/forecast`, HUBDECK_PORT: String(port), HUBDECK_PLUGIN: "io.github.catjak.kdeconnect", HUBDECK_TOKEN: "secret" },
+  env: { ...process.env, HOME: scratch, PATH: `${join(here, "bin")}:${process.env.PATH}`, FAKE_CLI_LOG: cliLog, FAKE_LOGINCTL_LOG: join(scratch, "loginctl.log"), KDC_STATE_DIR: scratch, FAKE_WPCTL_STATE: join(scratch, "volume"), KDC_GEOCODING_URL: `${weatherBase}/search`, KDC_FORECAST_URL: `${weatherBase}/forecast`, HUBDECK_PORT: String(port), HUBDECK_PLUGIN: "io.github.catjak.kdeconnect", HUBDECK_TOKEN: "secret" },
 });
 await until(() => socket, "the plugin to register");
 
@@ -693,6 +693,18 @@ try {
     await shows("p3/dial", "not a full path", "needs", "full", "path");
     assert.equal(behind("p3/dial"), null);
   });
+  await step("the picture's path is a plain text setting, taken with quotes around it or from the home folder", async () => {
+    const setting = manifest.actions.find((a) => a.id === "dial").params.find((p) => p.key === "picture");
+    assert.equal(setting.type, "text", "not HubDeck's app picker");
+    assert.match(setting.help, /full path|\/home\//);
+    settle("p3/dial", { picture: `  '${join(scratch, "tall.png")}' ` });
+    await sits("p3/dial", { kind: "png", width: 240, height: 960 }, "a path in single quotes");
+    settle("p3/dial", { picture: `"${join(scratch, "wide.png")}"` });
+    await sits("p3/dial", { kind: "png", width: 360 }, "a path in double quotes");
+    // the plugin's home folder is the test's scratch folder
+    settle("p3/dial", { picture: "~/tall.png" });
+    await sits("p3/dial", { kind: "png", width: 240, height: 960 }, "a path from the home folder");
+  });
   await step("turning zooms the picture when the settings say so, and it is remembered", async () => {
     settle("p3/dial", { picture: join(scratch, "wide.png"), adjust: "zoom" });
     await sits("p3/dial", { width: 360 }, "the picture again");
@@ -734,7 +746,7 @@ try {
   await step("with no picture there is nothing to set up, and turning does its job again once set back", async () => {
     settle("p3/dial", { picture: "", adjust: "zoom" });
     turn("p3/dial", 1);
-    await shows("p3/dial", "nothing picked", "Pick a picture first");
+    await shows("p3/dial", "nothing named", "Name a picture in", "settings first");
     settle("p3/dial", { picture: join(scratch, "wide.png"), adjust: "off" });
     await sits("p3/dial", { x: -96, y: -28.8, width: 432 }, "the picture as it was set up");
     turn("p3/dial", 1);

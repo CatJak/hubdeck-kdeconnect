@@ -890,7 +890,8 @@ async function playPause(context) {
 
 // ---------- the dial's background picture ----------
 //
-// A file picked in the dial's settings, behind the clock and phone faces. It is only ever read:
+// A file named in the dial's settings by its path, behind the clock and phone faces. (HubDeck
+// 0.2.5 gives a plugin no setting that picks a file; its "target" one is made for apps.) It is only ever read:
 // looked at again every couple of seconds, read again when it changed, never when it is too big.
 // How each picture was zoomed and moved with the dial is remembered in pictures.json.
 
@@ -915,9 +916,9 @@ try {
 const pictureFiles = new Map();
 let pictureSerial = 0;
 
-/** The file the dial's settings name: a path as typed or picked, a file:// address, or ~/... */
+/** The file the dial's settings name: a path as typed or pasted (quotes around it or not), a file:// address, or ~/... */
 function pictureFile(settings) {
-  let file = String(settings?.picture ?? "").trim().replace(/^"(.*)"$/, "$1");
+  let file = String(settings?.picture ?? "").trim().replace(/^(["'])(.*)\1$/, "$2").trim();
   if (file.startsWith("file://")) {
     try {
       file = fileURLToPath(file);
@@ -1009,7 +1010,7 @@ function saveFramings() {
  */
 function adjustPicture(context, d, settings, ticks) {
   const file = pictureFile(settings);
-  if (!pictureFiles.get(file)?.picture) return dialOverlay(context, () => draw.notice(file ? "No picture to adjust" : "Pick a picture first"));
+  if (!pictureFiles.get(file)?.picture) return dialOverlay(context, () => draw.notice(file ? "No picture to adjust" : "Name a picture in the settings first"));
   const what = settings.adjust;
   const by = Math.trunc(Number(ticks)) || 0;
   const f = { zoom: 100, x: 0, y: 0, ...framings[file] };
