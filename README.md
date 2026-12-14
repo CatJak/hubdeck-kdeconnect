@@ -223,6 +223,18 @@ still pictures.
    what HubDeck sent and what the dial did with it: events, settings' choices and counts,
    never message texts, names or cities. Delete the file to turn it off.
 
+   While the log is on it also notes how much memory and processor the plugin and HubDeck take:
+   when the log starts, and every ten minutes after. So a long run, with a moving picture for
+   one, can be judged afterwards from these lines alone:
+
+   ```bash
+   grep " memory: " ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/debug.log
+   ```
+
+   Each says the memory now and the most there has been, the share of a processor core used
+   and the pictures sent to HubDeck since the line before. HubDeck's figures are read from
+   `/proc`, on Linux. (`debug.log` is emptied when it passes 1 MB.)
+
 Please include that log when you open an issue.
 
 ## Privacy

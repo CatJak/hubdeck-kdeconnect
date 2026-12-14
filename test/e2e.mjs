@@ -116,7 +116,7 @@ wss.on("connection", (ws) => {
 const plugin = spawn("node", [join(root, "plugin.js")], {
   cwd: root,
   stdio: ["ignore", "inherit", "inherit"],
-  env: { ...process.env, HOME: scratch, PATH: `${join(here, "bin")}:${process.env.PATH}`, FAKE_CLI_LOG: cliLog, FAKE_LOGINCTL_LOG: join(scratch, "loginctl.log"), KDC_STATE_DIR: scratch, FAKE_WPCTL_STATE: join(scratch, "volume"), KDC_GEOCODING_URL: `${weatherBase}/search`, KDC_FORECAST_URL: `${weatherBase}/forecast`, HUBDECK_PORT: String(port), HUBDECK_PLUGIN: "io.github.catjak.kdeconnect", HUBDECK_TOKEN: "secret" },
+  env: { ...process.env, HOME: scratch, PATH: `${join(here, "bin")}:${process.env.PATH}`, FAKE_CLI_LOG: cliLog, FAKE_LOGINCTL_LOG: join(scratch, "loginctl.log"), KDC_STATE_DIR: scratch, FAKE_WPCTL_STATE: join(scratch, "volume"), KDC_GEOCODING_URL: `${weatherBase}/search`, KDC_FORECAST_URL: `${weatherBase}/forecast`, KDC_MEMORY_EVERY: "2000", HUBDECK_PORT: String(port), HUBDECK_PLUGIN: "io.github.catjak.kdeconnect", HUBDECK_TOKEN: "secret" },
 });
 await until(() => socket, "the plugin to register");
 
@@ -1069,6 +1069,41 @@ try {
       // a file named just "debug" does the same
       file("debug", "");
       await until(() => log().split("debug log switched on").length === 3, "the debug log to start again", 5000);
+    });
+    await step("the debug log notes the plugin's memory and HubDeck's when it starts, and again every while", async () => {
+      const log = () => readFileSync(join(scratch, "debug.log"), "utf8").split("debug log switched on").at(-1);
+      const notes = () => [...log().matchAll(/ memory: (.*)/g)].map((m) => m[1]);
+      // the fake HubDeck started the plugin, so it is what the plugin takes for HubDeck; it starts one more program here
+      const other = spawn("node", ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+      try {
+        await until(() => notes().length >= 3, () => `three notes of the memory; the log has ${JSON.stringify(notes())}`, 9000);
+        const kb = (pid, key) => Number(new RegExp(`^${key}:\\s+(\\d+) kB`, "m").exec(readFileSync(`/proc/${pid}/status`, "utf8"))[1]);
+        const near = (said, kbNow, what) => assert.ok(Math.abs(said - kbNow / 1024) <= Math.max(3, 0.2 * said), `${what}: the log says ${said} MB, /proc says ${Math.round(kbNow / 1024)} MB`);
+        const note = /^plugin (\d+) MB \(most (\d+) MB; heap (\d+) MB\), ([\d.]+)% of a core; HubDeck \(node, pid (\d+)\) (\d+) MB \(most (\d+) MB\), ([\d.]+)% of a core; other programs it started: (\d+), (\d+) MB; in the last (\d+) s: (\d+) pictures sent \((\d+) MB\); a moving picture is not playing; the plugin has run for \d+ (s|min)$/;
+        for (const n of notes()) assert.match(n, note);
+        // the first of them counts from the note before, made when the log was last on, a few seconds ago
+        const since = Number(note.exec(notes()[0])[11]);
+        assert.ok(since >= 2 && since <= 8, `what the first note counts from: ${notes()[0]}`);
+        const times = [...log().matchAll(/^(\S+) memory: /gm)].map((m) => Date.parse(m[1]));
+        assert.ok(times.every((t, i) => !i || t - times[i - 1] >= 1500), `no two notes right after each other: ${JSON.stringify(times.map((t) => t - times[0]))}`);
+        const [, mine, most, heap, , pid, hub, hubMost, , others, othersMb, every, pictures] = note.exec(notes().at(-1)).map(Number);
+        near(mine, kb(plugin.pid, "VmRSS"), "the plugin's memory");
+        near(most, kb(plugin.pid, "VmHWM"), "the most the plugin held");
+        assert.ok(heap > 0 && heap < mine && most >= mine, `the plugin's figures fit each other: ${notes().at(-1)}`);
+        assert.equal(pid, process.pid, "HubDeck is the program that started the plugin");
+        near(hub, kb(process.pid, "VmRSS"), "HubDeck's memory");
+        near(hubMost, kb(process.pid, "VmHWM"), "the most HubDeck held");
+        // the one program started here; what the plugin itself started (busctl) is not HubDeck's
+        const started = (by) => readFileSync(`/proc/${by}/task/${by}/children`, "utf8").trim().split(" ").filter(Boolean);
+        assert.ok(started(plugin.pid).length >= 1, "the plugin has a program of its own running");
+        assert.equal(others, 1, `the other programs: ${notes().at(-1)}`);
+        near(othersMb, kb(other.pid, "VmRSS"), "the other program's memory");
+        assert.equal(every, 2, "the time between two notes, as the bench set it");
+        // the clock's ring counts seconds on three dials: a few pictures in two seconds, not hundreds
+        assert.ok(pictures >= 2 && pictures <= 60, `pictures sent between two notes: ${notes().at(-1)}`);
+      } finally {
+        other.kill();
+      }
     });
   }
   console.log(`\nall ${passed} passed`);

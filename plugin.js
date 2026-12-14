@@ -7,7 +7,7 @@
 "use strict";
 
 const { execFile, spawn } = require("node:child_process");
-const { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } = require("node:fs");
+const { appendFileSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } = require("node:fs");
 const { readFile, stat } = require("node:fs/promises");
 const { homedir } = require("node:os");
 const path = require("node:path");
@@ -1341,8 +1341,13 @@ const { HUBDECK_PORT: port, HUBDECK_PLUGIN: pluginId, HUBDECK_TOKEN: token } = p
 const ws = new WebSocket(`ws://127.0.0.1:${port}`);
 let quitting = false;
 
+/** The pictures sent to HubDeck since the debug log last noted the memory, and their size. */
+const sent = { pictures: 0, bytes: 0 };
+
 function send(message) {
-  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+  if (ws.readyState !== WebSocket.OPEN) return;
+  if (message.event === "setImage") [sent.pictures, sent.bytes] = [sent.pictures + 1, sent.bytes + message.image.length];
+  ws.send(JSON.stringify(message));
 }
 
 function log(message) {
@@ -1434,6 +1439,85 @@ const crashes = ["uncaughtException", "unhandledRejection"].map((what) => [
   },
 ]);
 const debugStarted = () => `version ${require("./manifest.json").version}, node ${process.version}, pid ${process.pid}`;
+
+// How much memory and processor the plugin and HubDeck take: noted when the log starts and
+// every ten minutes while it is on, so that a long run can be judged from the log alone. Only
+// read: the plugin's own figures from Node, HubDeck's from /proc (it started the plugin, so it
+// is the plugin's parent; where there is no /proc, only the plugin's are noted). The processor
+// and the pictures sent are counted from the note before, whether the log was on all that time
+// or not.
+const MEMORY_EVERY = Number(process.env.KDC_MEMORY_EVERY) || 600_000;
+const MB = (bytes) => `${Math.round(bytes / 1048576)} MB`;
+const share = (seconds, of) => `${((100 * seconds) / Math.max(of, 0.001)).toFixed(1)}% of a core`;
+const lasted = (seconds) => (seconds < 90 ? `${Math.round(seconds)} s` : seconds < 5400 ? `${Math.round(seconds / 60)} min` : `${Math.floor(seconds / 3600)} h ${Math.round((seconds % 3600) / 60)} min`);
+/** When the memory was last noted, and the processor time the plugin (µs) and HubDeck (s) had used by then. */
+let measured = null;
+
+/** A program by its pid, from /proc: { parent, name, now, most (bytes of memory), cpu (seconds so far) }, or null. */
+function programNow(pid) {
+  try {
+    const status = readFileSync(`/proc/${pid}/status`, "utf8");
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" "); // what follows the name, which may hold spaces
+    const kb = (key) => Number(new RegExp(`^${key}:\\s+(\\d+) kB`, "m").exec(status)?.[1] ?? 0) * 1024;
+    return { parent: Number(fields[1]), name: (/^Name:\s+(.*)$/m.exec(status)?.[1] ?? "").replace(/[^\x20-\x7e]/g, "?").slice(0, 30), now: kb("VmRSS"), most: kb("VmHWM"), cpu: (Number(fields[11]) + Number(fields[12])) / 100 };
+  } catch {
+    return null; // it has ended, or there is no /proc here
+  }
+}
+
+/** The programs HubDeck started, and those they started, but for the plugin and its own: [how many, their memory (bytes)]. */
+function othersNow(hubdeck) {
+  try {
+    const programs = new Map();
+    for (const name of readdirSync("/proc")) {
+      if (!/^\d+$/.test(name)) continue;
+      const p = programNow(Number(name));
+      if (p) programs.set(Number(name), p);
+    }
+    // up from a program to the one that started it, and on: is HubDeck there, and not by way of the plugin?
+    const under = (pid) => {
+      for (let at = pid, steps = 0; steps < 64; steps++) {
+        if (at === process.pid) return false;
+        const up = programs.get(at)?.parent;
+        if (up === hubdeck) return true;
+        if (up === undefined || up <= 1) return false;
+        at = up;
+      }
+      return false;
+    };
+    let [count, bytes] = [0, 0];
+    for (const [pid, p] of programs) if (pid !== hubdeck && under(pid)) [count, bytes] = [count + 1, bytes + p.now];
+    return [count, bytes];
+  } catch {
+    return [0, 0];
+  }
+}
+
+/** One line for the debug log: see above. The next is due MEMORY_EVERY after it, whenever it was made. */
+let memoryTimer = null;
+function memoryNote() {
+  clearTimeout(memoryTimer);
+  memoryTimer = setTimeout(memoryNote, MEMORY_EVERY);
+  if (!DEBUG) return;
+  const now = Date.now();
+  const mine = process.memoryUsage();
+  const cpu = process.cpuUsage();
+  const used = cpu.user + cpu.system;
+  const since = measured ? (now - measured.at) / 1000 : process.uptime();
+  const parts = [`plugin ${MB(mine.rss)} (most ${MB(process.resourceUsage().maxRSS * 1024)}; heap ${MB(mine.heapUsed)}), ${share((used - (measured?.cpu ?? 0)) / 1e6, since)}`];
+  const hubdeck = programNow(process.ppid);
+  if (hubdeck) {
+    parts.push(`HubDeck (${hubdeck.name}, pid ${process.ppid}) ${MB(hubdeck.now)} (most ${MB(hubdeck.most)})${measured?.hubdeck === undefined ? "" : `, ${share(hubdeck.cpu - measured.hubdeck, since)}`}`);
+    const [count, bytes] = othersNow(process.ppid);
+    parts.push(`other programs it started: ${count}, ${MB(bytes)}`);
+  }
+  const playing = [...controls.values()].some((c) => c.action === "dial" && moves(c.settings) && pictureFiles.get(pictureFile(c.settings))?.picture?.moving);
+  parts.push(`${measured ? `in the last ${lasted(since)}` : "since the plugin started"}: ${sent.pictures} pictures sent (${MB(sent.bytes)})`, `a moving picture ${playing ? "is" : "is not"} playing`, `the plugin has run for ${lasted(process.uptime())}`);
+  measured = { at: now, cpu: used, hubdeck: hubdeck?.cpu };
+  [sent.pictures, sent.bytes] = [0, 0];
+  debug(`memory: ${parts.join("; ")}`);
+}
 if (DEBUG) for (const [what, record] of crashes) process.on(what, record);
 // the debug file made or deleted while the plugin runs
 setInterval(() => {
@@ -1445,6 +1529,7 @@ setInterval(() => {
     debug(`debug log switched on: ${debugStarted()}; it is written to debug.log in the plugin's folder`);
     // what was read before the log was on
     for (const entry of pictureFiles.values()) if (entry.said) debug(`background picture, read earlier: ${entry.said}`);
+    memoryNote();
   } else {
     debug("debug log switched off");
     DEBUG = false;
@@ -1464,6 +1549,7 @@ function logOnce(message) {
 ws.onopen = () => {
   send({ event: "register", plugin: pluginId, token });
   debug(`started: ${debugStarted()}; the debug log is on, written to debug.log in the plugin's folder`);
+  memoryNote();
   startMonitor();
   refreshPhones();
   setInterval(refreshPhones, 60_000); // in case a change went unannounced
