@@ -1,7 +1,7 @@
 {
   "id": "io.github.catjak.kdeconnect",
   "name": "KDE Connect",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "command": "node plugin.js",
   "permissions": [
     "processes",
@@ -353,7 +353,24 @@
               "Left / right"
             ]
           ],
-          "help": "Turning clockwise scrolls up (or right), as HubDeck's own Scroll does. Scrolling needs python3 and HubDeck's udev rule for /dev/uinput, the one HubDeck's own hotkeys and scrolling use."
+          "help": "Scrolling needs python3 and HubDeck's udev rule for /dev/uinput, the one HubDeck's own hotkeys and scrolling use."
+        },
+        {
+          "key": "scrollway",
+          "label": "Scrolling: turning clockwise",
+          "type": "select",
+          "default": "up",
+          "options": [
+            [
+              "up",
+              "Scrolls up (or right)"
+            ],
+            [
+              "down",
+              "Scrolls down (or left)"
+            ]
+          ],
+          "help": "Scrolls up (or right) is what HubDeck's own Scroll does. Pick the other if it feels the wrong way round, as people pick natural scrolling on a touchpad or not."
         },
         {
           "key": "scrollamount",

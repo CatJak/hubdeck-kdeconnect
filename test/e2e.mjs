@@ -530,7 +530,7 @@ try {
     turn("dial", 3);
     await shows("dial", "volume ring", "Volume", ">48<");
   });
-  await step("dial: turning can scroll, up/down or left/right, as many wheel clicks as picked", async () => {
+  await step("dial: turning can scroll, up/down or left/right, either way round, as many wheel clicks as picked", async () => {
     // scroll.py writes the events it would send a uinput device to a file (KDC_SCROLL_DEVICE)
     const file = join(scratch, "scroll.bin");
     const events = () => {
@@ -548,8 +548,11 @@ try {
     await until(() => events().length >= 4, "the second scroll");
     turn("knobs.6", -2);
     await until(() => events().length >= 6, "the sideways scroll");
+    keys["knobs.6"] = ["dial", { turn: "scroll", scrollway: "down", scrollamount: 2 }];
+    turn("knobs.6", 1);
+    await until(() => events().length >= 8, "the reversed scroll");
     // EV_REL (2) REL_WHEEL (8) or REL_HWHEEL (6), then EV_SYN SYN_REPORT
-    assert.deepEqual(events(), [[2, 8, 6], [0, 0, 0], [2, 8, -3], [0, 0, 0], [2, 6, -2], [0, 0, 0]]);
+    assert.deepEqual(events(), [[2, 8, 6], [0, 0, 0], [2, 8, -3], [0, 0, 0], [2, 6, -2], [0, 0, 0], [2, 8, -2], [0, 0, 0]]);
     assert.ok(!(images["knobs.6"] ?? "").includes("scroll"), "no notice that it can't scroll");
     toHubDeck({ event: "willDisappear", action: "dial", context: "knobs.6" });
   });

@@ -117,7 +117,8 @@ While nothing is happening the dial shows a face: the **clock**, the **weather**
 If messages are waiting, a press shows them first, on any face.
 
 Scrolling works as HubDeck's own Scroll does: up and down or left and right, one to ten wheel
-clicks per detent, clockwise up (or right). It sends real mouse-wheel clicks through a virtual
+clicks per detent, clockwise up (or right), or the other way round if you prefer, as people pick
+natural scrolling on a touchpad or not. It sends real mouse-wheel clicks through a virtual
 mouse named "KDE Connect dial scroll", which is there while the plugin runs and never moves the
 pointer or clicks.
 

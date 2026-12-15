@@ -868,11 +868,12 @@ async function systemVolume(context, ticks) {
   }
 }
 
-/** Scrolls the window under the mouse, as HubDeck's own Scroll: clockwise is up, or right. */
+/** Scrolls the window under the mouse: clockwise is up (or right) as HubDeck's own Scroll, or the other way round if picked. */
 async function scrollWindow(context, settings, ticks) {
   const clicks = Math.min(10, Math.max(1, Math.round(Number(settings?.scrollamount) || 1)));
+  const way = settings?.scrollway === "down" ? -1 : 1;
   try {
-    await scrolling.scroll(ticks * clicks, settings?.scrollaxis === "horizontal");
+    await scrolling.scroll(way * ticks * clicks, settings?.scrollaxis === "horizontal");
   } catch (e) {
     logOnce(`scroll: ${e.message}`);
     dialOverlay(context, () => draw.notice(/python3/.test(e.message) ? "Can't scroll: python3 is missing" : "Can't scroll (see HubDeck's log)"));
