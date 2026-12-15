@@ -116,7 +116,7 @@ wss.on("connection", (ws) => {
 const plugin = spawn("node", [join(root, "plugin.js")], {
   cwd: root,
   stdio: ["ignore", "inherit", "inherit"],
-  env: { ...process.env, HOME: scratch, PATH: `${join(here, "bin")}:${process.env.PATH}`, FAKE_CLI_LOG: cliLog, FAKE_LOGINCTL_LOG: join(scratch, "loginctl.log"), KDC_STATE_DIR: scratch, FAKE_WPCTL_STATE: join(scratch, "volume"), KDC_GEOCODING_URL: `${weatherBase}/search`, KDC_FORECAST_URL: `${weatherBase}/forecast`, KDC_MEMORY_EVERY: "2000", KDC_VIDEO_AT_MOST: "2500", HUBDECK_PORT: String(port), HUBDECK_PLUGIN: "io.github.catjak.kdeconnect", HUBDECK_TOKEN: "secret" },
+  env: { ...process.env, HOME: scratch, PATH: `${join(here, "bin")}:${process.env.PATH}`, FAKE_CLI_LOG: cliLog, FAKE_LOGINCTL_LOG: join(scratch, "loginctl.log"), KDC_STATE_DIR: scratch, FAKE_WPCTL_STATE: join(scratch, "volume"), KDC_GEOCODING_URL: `${weatherBase}/search`, KDC_FORECAST_URL: `${weatherBase}/forecast`, KDC_MEMORY_EVERY: "2000", KDC_VIDEO_AT_MOST: "2500", KDC_SCROLL_DEVICE: join(scratch, "scroll.bin"), HUBDECK_PORT: String(port), HUBDECK_PLUGIN: "io.github.catjak.kdeconnect", HUBDECK_TOKEN: "secret" },
 });
 await until(() => socket, "the plugin to register");
 
@@ -529,6 +529,29 @@ try {
   await step("dial: turning changes the computer's volume", async () => {
     turn("dial", 3);
     await shows("dial", "volume ring", "Volume", ">48<");
+  });
+  await step("dial: turning can scroll, up/down or left/right, as many wheel clicks as picked", async () => {
+    // scroll.py writes the events it would send a uinput device to a file (KDC_SCROLL_DEVICE)
+    const file = join(scratch, "scroll.bin");
+    const events = () => {
+      const b = existsSync(file) ? readFileSync(file) : Buffer.alloc(0);
+      const out = [];
+      for (let at = 0; at + 24 <= b.length; at += 24) out.push([b.readUInt16LE(at + 16), b.readUInt16LE(at + 18), b.readInt32LE(at + 20)]);
+      return out;
+    };
+    keys["knobs.6"] = ["dial", { turn: "scroll", scrollamount: 3 }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.6", settings: keys["knobs.6"][1] });
+    turn("knobs.6", 2);
+    await until(() => events().length >= 2, "the first scroll");
+    turn("knobs.6", -1);
+    keys["knobs.6"] = ["dial", { turn: "scroll", scrollaxis: "horizontal" }];
+    await until(() => events().length >= 4, "the second scroll");
+    turn("knobs.6", -2);
+    await until(() => events().length >= 6, "the sideways scroll");
+    // EV_REL (2) REL_WHEEL (8) or REL_HWHEEL (6), then EV_SYN SYN_REPORT
+    assert.deepEqual(events(), [[2, 8, 6], [0, 0, 0], [2, 8, -3], [0, 0, 0], [2, 6, -2], [0, 0, 0]]);
+    assert.ok(!(images["knobs.6"] ?? "").includes("scroll"), "no notice that it can't scroll");
+    toHubDeck({ event: "willDisappear", action: "dial", context: "knobs.6" });
   });
   await step("dial: a press goes to the next face, the weather as HubDeck draws its own", async () => {
     press("dial");

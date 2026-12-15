@@ -1,7 +1,7 @@
 {
   "id": "io.github.catjak.kdeconnect",
   "name": "KDE Connect",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "command": "node plugin.js",
   "permissions": [
     "processes",
@@ -329,10 +329,39 @@
               "Go through messages"
             ],
             [
+              "scroll",
+              "Scroll the window under the mouse"
+            ],
+            [
               "none",
               "Nothing"
             ]
           ]
+        },
+        {
+          "key": "scrollaxis",
+          "label": "Scrolling: direction",
+          "type": "select",
+          "default": "vertical",
+          "options": [
+            [
+              "vertical",
+              "Up / down"
+            ],
+            [
+              "horizontal",
+              "Left / right"
+            ]
+          ],
+          "help": "Turning clockwise scrolls up (or right), as HubDeck's own Scroll does. Scrolling needs python3 and HubDeck's udev rule for /dev/uinput, the one HubDeck's own hotkeys and scrolling use."
+        },
+        {
+          "key": "scrollamount",
+          "label": "Scrolling: wheel clicks per detent",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 10
         },
         {
           "key": "press",

@@ -16,8 +16,9 @@ const { Worker } = require("node:worker_threads");
 const draw = require("./dial.js");
 const pictures = require("./picture.js");
 const videos = require("./video.js");
+const scrolling = require("./scroll.js");
 
-process.on("exit", () => videos.stop()); // an ffmpeg at work on a video does not outlive the plugin
+process.on("exit", () => (videos.stop(), scrolling.stop())); // an ffmpeg at work on a video does not outlive the plugin
 
 /** Where away mode, the picked weather places and the pictures' framing are remembered. */
 const STATE_DIR = process.env.KDC_STATE_DIR || __dirname;
@@ -729,6 +730,8 @@ async function dialTurned(context, { settings }, ticks) {
       return systemVolume(context, ticks);
     case "phonevolume":
       return phoneVolume(context, id, ticks);
+    case "scroll":
+      return scrollWindow(context, settings, ticks);
     case "face":
       d.face = around(d.face + Math.sign(ticks), FACES.length);
       d.view = { hour: 0, mode: 0 };
@@ -862,6 +865,17 @@ async function systemVolume(context, ticks) {
     dialOverlay(context, () => draw.notice("Can't change the volume (wpctl)"));
   } finally {
     volumeBusy = false;
+  }
+}
+
+/** Scrolls the window under the mouse, as HubDeck's own Scroll: clockwise is up, or right. */
+async function scrollWindow(context, settings, ticks) {
+  const clicks = Math.min(10, Math.max(1, Math.round(Number(settings?.scrollamount) || 1)));
+  try {
+    await scrolling.scroll(ticks * clicks, settings?.scrollaxis === "horizontal");
+  } catch (e) {
+    logOnce(`scroll: ${e.message}`);
+    dialOverlay(context, () => draw.notice(/python3/.test(e.message) ? "Can't scroll: python3 is missing" : "Can't scroll (see HubDeck's log)"));
   }
 }
 

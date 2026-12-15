@@ -49,6 +49,9 @@ git -C ~/.local/share/dev.hubdeck.app/plugins/kdeconnect pull
 - **systemd's `busctl` and `loginctl`**, which Fedora and most distributions already have.
   `loginctl` is only used by away mode, to lock the screen.
 - **PipeWire's `wpctl`**, for the dial's computer volume.
+- **Python 3 and access to `/dev/uinput`**, only for scrolling with the dial. Fedora has Python 3;
+  HubDeck's udev rule (`70-masterhub.rules`, the one its own hotkeys and scrolling need) gives
+  the access. Without them the dial says it can't scroll.
 - **Internet access**, for the dial's weather only.
 
 ## Tested on
@@ -108,10 +111,15 @@ While nothing is happening the dial shows a face: the **clock**, the **weather**
 
 | | Clock and phone faces | Weather face |
 |---|---|---|
-| **Turn** | The job you pick: the computer's volume, the phone's media volume, switching faces, going through messages, or nothing. | Goes through the next 24 hours (or does the dial's usual job, if you prefer). |
+| **Turn** | The job you pick: the computer's volume, the phone's media volume, switching faces, going through messages, scrolling the window under the mouse, or nothing. | Goes through the next 24 hours (or does the dial's usual job, if you prefer). |
 | **Press** | The job you pick: next face, play/pause, or ring the phone. | Shows today, tomorrow and the next three days, then the next face. It can instead open the forecast page, refresh, or do the dial's usual job. |
 
 If messages are waiting, a press shows them first, on any face.
+
+Scrolling works as HubDeck's own Scroll does: up and down or left and right, one to ten wheel
+clicks per detent, clockwise up (or right). It sends real mouse-wheel clicks through a virtual
+mouse named "KDE Connect dial scroll", which is there while the plugin runs and never moves the
+pointer or clicks.
 
 ### Messages and calls
 
@@ -303,7 +311,9 @@ goes into the dial's SVG as a small PNG; `picture-worker.js` does the reading on
 own. A GIF is read by `gif.js`, also the plugin's own; one that moves becomes the dial's squares
 on that thread, each with how long the file shows it, and a timer of its own sends the dial the
 next when it is due. A video is not read by the plugin: `video.js` runs ffmpeg on it, for its
-first picture and for the dial's squares as JPEG files, and they play as a GIF's do. A WebP goes into the SVG as the file it is, and HubDeck's renderer draws it.
+first picture and for the dial's squares as JPEG files, and they play as a GIF's do. Scrolling
+is done by `scroll.py`, which `scroll.js` starts on the first turn that scrolls: Node can't make a
+uinput device, Python can with its standard library. A WebP goes into the SVG as the file it is, and HubDeck's renderer draws it.
 HubDeck starts the plugin and talks to it over a local WebSocket;
 see HubDeck's [`docs/PLUGINS.md`](https://github.com/Przemotar/hubdeck/blob/main/docs/PLUGINS.md).
 Away mode is remembered in `away.json`, the weather places picked in `places.json` and how each
