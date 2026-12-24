@@ -1668,12 +1668,18 @@ function debug(message) {
   log(`debug: ${message}`);
 }
 
+/** The dial's settings by their kind, from the manifest: a new one is in the debug log on its own. */
+const dialParams = require("./manifest.json").actions.find((a) => a.id === "dial").params;
+const DIAL_CHOICES = dialParams.filter((p) => ["select", "number"].includes(p.type)).map((p) => p.key);
+/** `city`: dials set up before the place search keep theirs there. */
+const DIAL_TEXTS = [...dialParams.map((p) => p.key).filter((k) => !DIAL_CHOICES.includes(k)), "city"];
+
 /** The dial's settings that are choices, not texts; of the texts only whether they are filled in. */
 function debugSettings(settings) {
   const s = settings ?? {};
-  const choices = ["face", "turn", "press", "weatherturn", "weatherpress", "motion", "font", "color", "intensity", "background", "darken", "adjust", "units", "popup"].filter((k) => s[k] !== undefined).map((k) => `${k}=${String(s[k]).slice(0, 20)}`);
-  const texts = ["phone", "place", "city", "apps", "picture"].filter((k) => String(s[k] ?? "").trim()).map((k) => `${k}:set`);
-  const others = Object.keys(s).filter((k) => !["face", "turn", "press", "weatherturn", "weatherpress", "motion", "font", "color", "intensity", "background", "darken", "adjust", "units", "popup", "phone", "place", "city", "apps", "picture"].includes(k));
+  const choices = DIAL_CHOICES.filter((k) => s[k] !== undefined).map((k) => `${k}=${String(s[k]).slice(0, 20)}`);
+  const texts = DIAL_TEXTS.filter((k) => String(s[k] ?? "").trim()).map((k) => `${k}:set`);
+  const others = Object.keys(s).filter((k) => !DIAL_CHOICES.includes(k) && !DIAL_TEXTS.includes(k));
   return [...choices, ...texts, ...(others.length ? [`other keys: ${others.join(",").slice(0, 80)}`] : [])].join(" ") || "none";
 }
 
