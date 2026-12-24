@@ -316,7 +316,7 @@ async function loadNote(id, noteId, said = "") {
   reading = `${id}/${noteId}`;
   let p = null;
   try {
-    p = await props(`${devicePath(id, "notifications")}/${noteId}`, `${IFACE}.notifications.notification`, "appName", "title", "text", "dismissable", "silent");
+    p = await props(`${devicePath(id, "notifications")}/${noteId}`, `${IFACE}.notifications.notification`, "appName", "title", "text", "dismissable", "silent", "isConversation");
   } catch (e) {
     if (reading) logOnce(`notification ${noteId}: ${e.message}`);
   }
@@ -326,7 +326,9 @@ async function loadNote(id, noteId, said = "") {
   const news = said === "posted" || (said === "updated" && (old?.title !== p?.title || old?.text !== p?.text));
   if (!p || news || !old) notes.delete(noteId); // re-inserted last: the newest is last
   if (!p) return false;
-  notes.set(noteId, { ...p, at: !news ? (old?.at ?? null) : p.silent ? null : Date.now() });
+  // only a chat's text is HTML (KDE Connect 26.04 to 26.12, and its master): in any other, "<b>" is what the sender wrote
+  const chat = p.isConversation ? draw.chat(p.text, p.title) : null;
+  notes.set(noteId, { ...p, chat, at: !news ? (old?.at ?? null) : p.silent ? null : Date.now() });
   return news && !p.silent && (said === "posted" || p.dismissable);
 }
 

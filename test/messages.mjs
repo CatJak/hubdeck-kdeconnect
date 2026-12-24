@@ -167,6 +167,33 @@ test("a message cleared while it is read doesn't come back", { bin: { busctl: sl
 
 // ---------- words ----------
 
+test("a chat's HTML is turned into words, others' text is left as it is", {}, async (b) => {
+  b.put("dial", "dial", DIAL);
+  // as 26.04 writes it: the first sender is the title
+  b.phone("chat 1 WhatsApp Ann|Tom &amp; I are here<br/>&lt;3 &amp;amp; &#8364;5&#x21;<br/><b>Me &amp; Co</b><br/>On my way<br/><b>Ann</b><br/>Good");
+  await b.shows("dial", "Good");
+  assert.match(b.words("dial"), /Ann \/ Tom & I are here \/ <3 &amp; €5! \/ Me & Co: On my way \/ Ann: Good/);
+  // and as 26.12 does
+  b.phone("chat 2 Signal Family|<b>Ann</b>\\nHi<br/>all<br/><b>Bob</b>\\nHello");
+  await b.shows("dial", "Bob: Hello");
+  assert.match(b.words("dial"), /Family \/ Ann: Hi \/ all \/ Bob: Hello/);
+  // not a chat: the sender's own characters
+  b.phone("notify 3 Mail Lesson 3|<b>bold</b> is &lt;b&gt; &amp;amp;<br/>");
+  await b.shows("dial", "<b>bold</b> is &lt;b&gt;");
+});
+
+test("of a long chat the newest message is on the screen, and its beginning when it is long itself", {}, async (b) => {
+  b.put("dial", "dial", DIAL);
+  const old = [...Array(24)].map((_, i) => `message number ${i} of a long talk about nothing much`);
+  b.phone(`chat 1 WhatsApp Ann|${[...old, "<b>Bob</b>\\nThe train leaves at 9:40"].join("<br/>")}`);
+  await b.shows("dial", "Bob: The train leaves");
+  assert.match(b.words("dial").replaceAll(" / ", " "), /message number 23 of a long talk about nothing much Bob: The train leaves at 9:40/);
+  assert.doesNotMatch(b.words("dial"), /number 2 /);
+  b.phone(`chat 2 WhatsApp Cid|${[...old, `Now listen: ${"this goes on and on ".repeat(100)}`].join("<br/>")}`);
+  await b.shows("dial", "Now listen: this goes on");
+  assert.match(b.words("dial"), /…$/);
+});
+
 test("a message of any length costs the same to draw, and reads as it did", {}, async (b) => {
   const metrics = require("../metrics.js");
   const draw = require("../dial.js");

@@ -134,6 +134,35 @@ function clean(s) {
     .toWellFormed();
 }
 
+const NAMED = new Map([["amp", "&"], ["lt", "<"], ["gt", ">"], ["quot", '"'], ["apos", "'"], ["nbsp", " "]]);
+
+/** HTML as plain words: no tags, and each entity, named or a number, turned into its character once. */
+function plain(html) {
+  return html.replace(/<[^>]*>/g, " ").replace(/&(?:#(\d+)|#x([0-9a-f]+)|(\w+));/gi, (entity, number, hex, name) => {
+    if (name) return NAMED.get(name.toLowerCase()) ?? entity;
+    const code = hex ? parseInt(hex, 16) : Number(number);
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+  });
+}
+
+/**
+ * The last messages of a chat, oldest first: [{ who, text }], as many as the dial has rows. `html`
+ * is KDE Connect's (getConversationMessages in its notification.cpp): each message ends with <br/>,
+ * and where another begins to speak their name comes first, in <b></b> and on a line of its own.
+ * The chat's title is the first one's name, which is then left out, or a group's.
+ */
+function chat(html, title) {
+  let who = title;
+  const said = [];
+  for (const part of html.split(/<br\s*\/?>/i)) {
+    const [, name, words] = part.match(/^\s*<b>([^<]*)<\/b>([^]*)$/i) ?? [null, null, part];
+    if (name !== null) who = plain(name);
+    const text = plain(words);
+    if (clean(text)) said.push({ who, text });
+  }
+  return said.slice(-6);
+}
+
 const esc = (s) => clean(s).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
 
 /** Width of the round screen for a line with its baseline at y, less a margin on each side. */
@@ -189,8 +218,32 @@ function wrap(s, y, px, rows, step = Math.round(px * 1.25), margin = 14) {
   return out;
 }
 
+const written = (lines, px, color) => lines.map((l) => text(C, l.y, px, color, l.text)).join("");
+
 function paragraph(s, y, px, color, rows, step, margin) {
-  return wrap(s, y, px, rows, step, margin).map((l) => text(C, l.y, px, color, l.text)).join("");
+  return written(wrap(s, y, px, rows, step, margin), px, color);
+}
+
+/**
+ * The end of a chat (as chat() gives it) in at most `rows` lines from y down, as wrap() gives them.
+ * Each message starts a line of its own. The newest is the last, and what does not fit is left out
+ * from the oldest on; the newest alone is cut when it is too long itself.
+ */
+function wrapChat(said, title, y, px, rows, step, margin) {
+  let lines = [];
+  for (let from = said.length - 1; from >= 0; from--) {
+    const more = [];
+    let who = title;
+    for (const m of said.slice(from)) {
+      const s = m.who === who ? m.text : `${m.who}: ${m.text}`;
+      who = m.who;
+      // one row too many shows that it doesn't fit; for the newest alone it is cut instead
+      more.push(...wrap(s, y + more.length * step, px, from === said.length - 1 ? rows : rows + 1, step, margin));
+      if (more.length > rows) return lines;
+    }
+    lines = more;
+  }
+  return lines;
 }
 
 // ---------- shapes ----------
@@ -508,16 +561,17 @@ function age(at, now = Date.now()) {
   return `${Math.floor(min / (60 * 24))} d`;
 }
 
-/** A message. `left`: the share (0..1) of its time on the screen that is left, drawn as a ring. */
+/** A message; `note.chat`: what chat() made of a chat's text. `left`: the share (0..1) of its time on the screen that is left, drawn as a ring. */
 function message(note, index, count, { left, now } = {}) {
   let body = left === undefined ? "" : ring(left, { r: 115, wide: 4, track: TRACK_FAINT });
   const rows = count > 1 ? 5 : 6;
+  const lines = (y) => (note.chat ? wrapChat(note.chat, note.title, y, 16, rows, 20, 14) : wrap(note.text, y, 16, rows, 20, 14));
   // a short message sits in the middle, not at the top of an empty screen
-  const spare = rows - wrap(note.text, 103, 16, rows, 20, 14).length;
+  const spare = rows - lines(103).length;
   const down = Math.min(40, spare * 10);
   body += line(46 + down, 14, ACCENT_WORDS, [note.appName, age(note.at, now)].filter(Boolean).join(" · "), { min: 12, margin: 16 });
   body += line(76 + down, 22, FG, clean(note.title) || clean(note.appName), { min: 17, margin: 14 });
-  body += paragraph(note.text, 103 + down, 16, "#dcd8e6", rows, 20, 14);
+  body += written(lines(103 + down), 16, "#dcd8e6");
   body += position(index, count, 214);
   return svg(body);
 }
@@ -552,4 +606,4 @@ function notice(s, title = "") {
   return svg(paragraph(s, y, 19, FG, 3, 25, 22));
 }
 
-module.exports = { use, look, FAMILIES, COLORS, INTENSITIES, BACKGROUNDS, DARKEN, frame, framing, clock, since, scene, weatherNote, places, status, message, call, value, notice, skyWord, age, clean, cut, room };
+module.exports = { use, look, FAMILIES, COLORS, INTENSITIES, BACKGROUNDS, DARKEN, frame, framing, clock, since, scene, weatherNote, places, status, message, call, value, notice, skyWord, age, clean, cut, room, chat };
