@@ -144,7 +144,7 @@ const shows = (context, what, ...words) =>
 // A press as HubDeck 0.2.5 sends it to a plugin's action (engine/mod.rs, on_input): keyDown at the
 // push and keyUp at the release. On a control that also has a hold or a double press bound, the
 // push waits for the gesture and the release sends keyUp alone: the plugin never gets keyDown.
-const withGestures = new Set(["h2/dial", "knobs.4"]);
+const withGestures = new Set(["h2/dial", "dial.4"]);
 const key = (event, context) => toHubDeck({ event, action: keys[context][0], context, settings: keys[context][1] });
 const press = (context) => {
   if (!withGestures.has(context)) key("keyDown", context);
@@ -429,7 +429,7 @@ try {
   await step("send the clipboard", async () => {
     press("keys.3");
     await called("sendClipboard");
-    await title("keys.3", "Sent", "pressed");
+    await title("keys.3", "Sent\n(text only)", "pressed");
   });
   await step("notifications: count, newest, and an app filter", async () => {
     phone("notify n1 WhatsApp Hi there");
@@ -462,7 +462,7 @@ try {
     await title("keys.6", "Press again\nto send", "armed");
     assert.throws(() => readFileSync(cliLog), "nothing sent yet");
     press("keys.6");
-    await title("keys.6", "Text sent", "sent");
+    await title("keys.6", "Sent to\nphone", "sent");
     assert.deepEqual(readFileSync(cliLog, "utf8").trim().split("\n"), ["--device", "phone1", "--send-sms=On my way", "--destination=+15551234"]);
   });
   await step("a quick text to something that isn't a number is not sent", async () => {
@@ -472,7 +472,7 @@ try {
     assert.equal(readFileSync(cliLog, "utf8"), before, "kdeconnect-cli was not run");
   });
   await step("an armed quick text disarms after 3 seconds", async () => {
-    await sleep(2100); // the "Text sent" notice
+    await sleep(2100); // the "Sent to phone" notice
     press("keys.6");
     await title("keys.6", "Press again\nto send", "armed");
     await title("keys.6", null, "disarmed");
@@ -506,13 +506,13 @@ try {
   });
   await step("dial: drawn in HubDeck's own font, or the one picked", async () => {
     assert.match(images["dial"], /font-family="IBM Plex Sans"/);
-    keys["knobs.5"] = ["dial", { font: "liberation-serif" }];
-    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.5", settings: keys["knobs.5"][1] });
-    await shows("knobs.5", "the clock in Liberation Serif", 'font-family="Liberation Serif, Tinos, IBM Plex Sans"');
-    assert.ok(!images["knobs.5"].includes('font-family="IBM Plex Sans"'), "all of it in the font picked");
-    turn("knobs.5", 1);
-    await shows("knobs.5", "the volume ring in it too", "Volume", 'font-family="Liberation Serif, Tinos, IBM Plex Sans"');
-    toHubDeck({ event: "willDisappear", action: "dial", context: "knobs.5" });
+    keys["dial.5"] = ["dial", { font: "liberation-serif" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "dial.5", settings: keys["dial.5"][1] });
+    await shows("dial.5", "the clock in Liberation Serif", 'font-family="Liberation Serif, Tinos, IBM Plex Sans"');
+    assert.ok(!images["dial.5"].includes('font-family="IBM Plex Sans"'), "all of it in the font picked");
+    turn("dial.5", 1);
+    await shows("dial.5", "the volume ring in it too", "Volume", 'font-family="Liberation Serif, Tinos, IBM Plex Sans"');
+    toHubDeck({ event: "willDisappear", action: "dial", context: "dial.5" });
   });
   await step("dial: every font offered in the settings can be drawn and measured", async () => {
     const draw = require(join(root, "dial.js"));
@@ -521,10 +521,10 @@ try {
     assert.deepEqual(offered, Object.keys(draw.FAMILIES), "the settings offer exactly the fonts dial.js knows");
     assert.deepEqual(Object.keys(FONTS), Object.keys(draw.FAMILIES), "and each has its letter widths");
     for (const [key, families] of Object.entries(draw.FAMILIES)) assert.ok(families.endsWith("IBM Plex Sans"), `${key} falls back to HubDeck's own`);
-    keys["knobs.5"] = ["dial", { font: "a font that isn't offered" }];
-    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.5", settings: keys["knobs.5"][1] });
-    await shows("knobs.5", "HubDeck's own for a font it doesn't know", 'font-family="IBM Plex Sans"');
-    toHubDeck({ event: "willDisappear", action: "dial", context: "knobs.5" });
+    keys["dial.5"] = ["dial", { font: "a font that isn't offered" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "dial.5", settings: keys["dial.5"][1] });
+    await shows("dial.5", "HubDeck's own for a font it doesn't know", 'font-family="IBM Plex Sans"');
+    toHubDeck({ event: "willDisappear", action: "dial", context: "dial.5" });
   });
   await step("dial: turning changes the computer's volume", async () => {
     turn("dial", 3);
@@ -539,22 +539,22 @@ try {
       for (let at = 0; at + 24 <= b.length; at += 24) out.push([b.readUInt16LE(at + 16), b.readUInt16LE(at + 18), b.readInt32LE(at + 20)]);
       return out;
     };
-    keys["knobs.6"] = ["dial", { turn: "scroll", scrollamount: 3 }];
-    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.6", settings: keys["knobs.6"][1] });
-    turn("knobs.6", 2);
+    keys["dial.6"] = ["dial", { turn: "scroll", scrollamount: 3 }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "dial.6", settings: keys["dial.6"][1] });
+    turn("dial.6", 2);
     await until(() => events().length >= 2, "the first scroll");
-    turn("knobs.6", -1);
-    keys["knobs.6"] = ["dial", { turn: "scroll", scrollaxis: "horizontal" }];
+    turn("dial.6", -1);
+    keys["dial.6"] = ["dial", { turn: "scroll", scrollaxis: "horizontal" }];
     await until(() => events().length >= 4, "the second scroll");
-    turn("knobs.6", -2);
+    turn("dial.6", -2);
     await until(() => events().length >= 6, "the sideways scroll");
-    keys["knobs.6"] = ["dial", { turn: "scroll", scrollway: "down", scrollamount: 2 }];
-    turn("knobs.6", 1);
+    keys["dial.6"] = ["dial", { turn: "scroll", scrollway: "down", scrollamount: 2 }];
+    turn("dial.6", 1);
     await until(() => events().length >= 8, "the reversed scroll");
     // EV_REL (2) REL_WHEEL (8) or REL_HWHEEL (6), then EV_SYN SYN_REPORT
     assert.deepEqual(events(), [[2, 8, 6], [0, 0, 0], [2, 8, -3], [0, 0, 0], [2, 6, -2], [0, 0, 0], [2, 8, -2], [0, 0, 0]]);
-    assert.ok(!(images["knobs.6"] ?? "").includes("scroll"), "no notice that it can't scroll");
-    toHubDeck({ event: "willDisappear", action: "dial", context: "knobs.6" });
+    assert.ok(!(images["dial.6"] ?? "").includes("scroll"), "no notice that it can't scroll");
+    toHubDeck({ event: "willDisappear", action: "dial", context: "dial.6" });
   });
   await step("dial: a press goes to the next face, the weather as HubDeck draws its own", async () => {
     press("dial");
@@ -590,54 +590,54 @@ try {
     await shows("dial", "the weather again, at now", ">21°<", "Warsaw · Some sun");
   });
   await step("dial: a typed place can be narrowed by region or country", async () => {
-    keys["knobs.2"] = ["dial", { face: "weather", place: "Springfield, Illinois", motion: "no" }];
-    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.2", settings: keys["knobs.2"][1] });
-    await shows("knobs.2", "the Illinois one", "Springfield · Some sun");
+    keys["dial.2"] = ["dial", { face: "weather", place: "Springfield, Illinois", motion: "no" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "dial.2", settings: keys["dial.2"][1] });
+    await shows("dial.2", "the Illinois one", "Springfield · Some sun");
     assert.match(weatherAsked.lastForecast, /latitude=39.8000&longitude=-89.6400/);
   });
   await step("dial: with motion off the picture stays still", async () => {
-    const before = images["knobs.2"];
+    const before = images["dial.2"];
     await sleep(700);
-    assert.equal(images["knobs.2"], before);
+    assert.equal(images["dial.2"], before);
   });
   await step("dial: a place that isn't found says how to narrow it", async () => {
-    keys["knobs.3"] = ["dial", { face: "weather", place: "Springfield, France" }];
-    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.3", settings: keys["knobs.3"][1] });
-    await shows("knobs.3", "a hint", ">Weather<", "No place called", "add the");
+    keys["dial.3"] = ["dial", { face: "weather", place: "Springfield, France" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "dial.3", settings: keys["dial.3"][1] });
+    await shows("dial.3", "a hint", ">Weather<", "No place called", "add the");
   });
   await step("dial: a name several places have is picked on the dial", async () => {
-    keys["knobs.4"] = ["dial", { face: "weather", place: "Springfield", weatherpress: "refresh" }];
-    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.4", settings: keys["knobs.4"][1] });
-    await shows("knobs.4", "the first Springfield", "Which place?", ">Springfield<", "Missouri, United States", 'data-at="1/2"');
-    turn("knobs.4", 1);
-    await shows("knobs.4", "the second", "Illinois, United States", 'data-at="2/2"');
-    press("knobs.4");
-    await shows("knobs.4", "its weather", "Springfield · Some sun");
+    keys["dial.4"] = ["dial", { face: "weather", place: "Springfield", weatherpress: "refresh" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "dial.4", settings: keys["dial.4"][1] });
+    await shows("dial.4", "the first Springfield", "Which place?", ">Springfield<", "Missouri, United States", 'data-at="1/2"');
+    turn("dial.4", 1);
+    await shows("dial.4", "the second", "Illinois, United States", 'data-at="2/2"');
+    press("dial.4");
+    await shows("dial.4", "its weather", "Springfield · Some sun");
     assert.match(weatherAsked.lastForecast, /latitude=39.8000&longitude=-89.6400/);
     assert.deepEqual(JSON.parse(readFileSync(join(scratch, "places.json"), "utf8")).springfield, { name: "Springfield", latitude: 39.8, longitude: -89.64 });
   });
   await step("dial: the place picked is remembered, not asked again", async () => {
     const before = weatherAsked.search;
-    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.4", settings: keys["knobs.4"][1] });
-    await shows("knobs.4", "its weather", "Springfield · Some sun");
+    toHubDeck({ event: "willAppear", action: "dial", context: "dial.4", settings: keys["dial.4"][1] });
+    await shows("dial.4", "its weather", "Springfield · Some sun");
     await sleep(300);
     assert.equal(weatherAsked.search, before, "no search for a place picked before");
   });
   await step("dial: a press can refresh the weather", async () => {
     weatherAsked.lastForecast = "";
-    press("knobs.4");
+    press("dial.4");
     await until(() => weatherAsked.lastForecast.includes("latitude=39.8000"), "the weather to be asked for again");
   });
   await step("dial: a place picked with HubDeck's city search needs no lookup", async () => {
     const before = weatherAsked.search;
-    keys["knobs.0"] = ["dial", { face: "weather", place: "Kraków|50.0614|19.9366", weatherpress: "forecast", units: "imperial" }];
-    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.0", settings: keys["knobs.0"][1] });
-    await shows("knobs.0", "the picked place", "Kraków · Some sun", ">21°<");
+    keys["dial.0"] = ["dial", { face: "weather", place: "Kraków|50.0614|19.9366", weatherpress: "forecast", units: "imperial" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "dial.0", settings: keys["dial.0"][1] });
+    await shows("dial.0", "the picked place", "Kraków · Some sun", ">21°<");
     assert.equal(weatherAsked.search, before, "no geocoding for a picked place");
     assert.match(weatherAsked.lastForecast, /latitude=50.0614&longitude=19.9366.*temperature_unit=fahrenheit/);
   });
   await step("dial: a press can open the forecast HubDeck's own weather opens", async () => {
-    press("knobs.0");
+    press("dial.0");
     await until(() => opened.includes("https://www.meteoblue.com/en/weather/week/50.061N19.937E"), `the forecast to open; opened ${JSON.stringify(opened)}`);
   });
   await step("dial: a new message takes the screen", async () => {
@@ -692,10 +692,12 @@ try {
     await shows("h2/dial", "the waiting message", "Bob");
   });
   await step("dial: turning sets the phone's media volume", async () => {
+    phone("media 1 Midnight City|M83"); // something plays: KDE Connect has no volume otherwise
     await shows("h2/dial", "its face again", "5G");
     turn("h2/dial", 2);
     await called("phonevolume 60");
     await shows("h2/dial", "volume ring", "Phone volume", ">60<");
+    phone("mediaover");
   });
   await step("dial: with nothing waiting, a press plays or pauses the computer's player", async () => {
     phone("unnotify m3");
@@ -713,33 +715,33 @@ try {
     assert.equal(count(), before + 2, "two presses, no more");
   });
   await step("dial: the colour and background picked are drawn", async () => {
-    keys["knobs.6"] = ["dial", { face: "clock", color: "teal", background: "black" }];
-    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.6", settings: keys["knobs.6"][1] });
-    await shows("knobs.6", "the black background", "#0a0a0a");
-    turn("knobs.6", 1);
-    await shows("knobs.6", "its volume ring, teal on black", ">Volume<", "#5eead4", "#0a0a0a");
-    assert.ok(!images["knobs.6"].includes("#c4b5fd") && !images["knobs.6"].includes("#1d1a2b"), "nothing left in the dial's own purple");
+    keys["dial.6"] = ["dial", { face: "clock", color: "teal", background: "black" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "dial.6", settings: keys["dial.6"][1] });
+    await shows("dial.6", "the black background", "#0a0a0a");
+    turn("dial.6", 1);
+    await shows("dial.6", "its volume ring, teal on black", ">Volume<", "#5eead4", "#0a0a0a");
+    assert.ok(!images["dial.6"].includes("#c4b5fd") && !images["dial.6"].includes("#1d1a2b"), "nothing left in the dial's own purple");
     // another dial keeps its own colours
     await sleep(1200); // every dial is drawn again meanwhile
     assert.ok(images["h2/dial"].includes("#1d1a2b"), "the other dial's own background");
     assert.ok(!images["h2/dial"].includes("#5eead4") && !images["h2/dial"].includes("#0a0a0a"), "no teal or black on the other dial");
     // values the dial does not know
-    keys["knobs.6"][1] = { face: "clock", color: "#ff0000", background: "nope" };
-    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.6", settings: keys["knobs.6"][1] });
-    await shows("knobs.6", "the dial's own background", "#1d1a2b");
+    keys["dial.6"][1] = { face: "clock", color: "#ff0000", background: "nope" };
+    toHubDeck({ event: "willAppear", action: "dial", context: "dial.6", settings: keys["dial.6"][1] });
+    await shows("dial.6", "the dial's own background", "#1d1a2b");
   });
   await step("dial: the colour's intensity is drawn, with letters that can be read on it", async () => {
-    keys["knobs.6"][1] = { face: "clock", color: "blue", intensity: "deep", background: "navy" };
-    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.6", settings: keys["knobs.6"][1] });
-    turn("knobs.6", 1);
-    await shows("knobs.6", "its volume ring, royal blue on navy", ">Volume<", 'stroke="#1d4ed8"', "#14213d");
-    assert.ok(!images["knobs.6"].includes("#93c5fd"), "nothing left in pastel blue");
+    keys["dial.6"][1] = { face: "clock", color: "blue", intensity: "deep", background: "navy" };
+    toHubDeck({ event: "willAppear", action: "dial", context: "dial.6", settings: keys["dial.6"][1] });
+    turn("dial.6", 1);
+    await shows("dial.6", "its volume ring, royal blue on navy", ">Volume<", 'stroke="#1d4ed8"', "#14213d");
+    assert.ok(!images["dial.6"].includes("#93c5fd"), "nothing left in pastel blue");
     // an intensity the dial does not know is pastel
-    keys["knobs.6"][1] = { face: "clock", color: "blue", intensity: "neon" };
-    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.6", settings: keys["knobs.6"][1] });
-    turn("knobs.6", 1);
-    await shows("knobs.6", "pastel blue", ">Volume<", 'stroke="#93c5fd"');
-    toHubDeck({ event: "willDisappear", action: "dial", context: "knobs.6" });
+    keys["dial.6"][1] = { face: "clock", color: "blue", intensity: "neon" };
+    toHubDeck({ event: "willAppear", action: "dial", context: "dial.6", settings: keys["dial.6"][1] });
+    turn("dial.6", 1);
+    await shows("dial.6", "pastel blue", ">Volume<", 'stroke="#93c5fd"');
+    toHubDeck({ event: "willDisappear", action: "dial", context: "dial.6" });
     const draw = require(join(root, "dial.js"));
     const params = manifest.actions.find((a) => a.id === "dial").params;
     const offered = (key) => params.find((p) => p.key === key).options.map(([value]) => value);
@@ -784,34 +786,34 @@ try {
     await shows("h2/dial", "a red ring on the purple dial", ">12%<", ">Battery<", 'stroke="#f87171" stroke-width="10" stroke-linecap');
     assert.ok(!images["h2/dial"].includes("Low battery"));
     for (const intensity of ["pastel", "light", "deep"]) {
-      keys["knobs.6"] = ["dial", { face: "status", color: "red", intensity }];
-      toHubDeck({ event: "willAppear", action: "dial", context: "knobs.6", settings: keys["knobs.6"][1] });
+      keys["dial.6"] = ["dial", { face: "status", color: "red", intensity }];
+      toHubDeck({ event: "willAppear", action: "dial", context: "dial.6", settings: keys["dial.6"][1] });
       const red = { pastel: "#fca5a5", light: "#f87171", deep: "#b91c1c" }[intensity];
-      await shows("knobs.6", `the ring in the dial's own ${intensity} red, and the words`, ">12%<", ">Low battery<", `stroke="${red}" stroke-width="10" stroke-linecap`);
-      assert.match(images["knobs.6"], /fill="#f2f0f7" text-anchor="middle">Low battery</, "the words in white");
+      await shows("dial.6", `the ring in the dial's own ${intensity} red, and the words`, ">12%<", ">Low battery<", `stroke="${red}" stroke-width="10" stroke-linecap`);
+      assert.match(images["dial.6"], /fill="#f2f0f7" text-anchor="middle">Low battery</, "the words in white");
     }
     // not low: no words
-    keys["knobs.6"][1] = { face: "status", color: "red", intensity: "deep", low: 10 };
-    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.6", settings: keys["knobs.6"][1] });
-    await shows("knobs.6", "a charge that is not low", ">12%<", ">Battery<", 'stroke="#b91c1c" stroke-width="10" stroke-linecap');
+    keys["dial.6"][1] = { face: "status", color: "red", intensity: "deep", low: 10 };
+    toHubDeck({ event: "willAppear", action: "dial", context: "dial.6", settings: keys["dial.6"][1] });
+    await shows("dial.6", "a charge that is not low", ">12%<", ">Battery<", 'stroke="#b91c1c" stroke-width="10" stroke-linecap');
     // charging: green, as on any dial
-    keys["knobs.6"][1] = { face: "status", color: "red", intensity: "deep" };
-    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.6", settings: keys["knobs.6"][1] });
-    await shows("knobs.6", "low again", ">Low battery<");
+    keys["dial.6"][1] = { face: "status", color: "red", intensity: "deep" };
+    toHubDeck({ event: "willAppear", action: "dial", context: "dial.6", settings: keys["dial.6"][1] });
+    await shows("dial.6", "low again", ">Low battery<");
     phone("battery 12 1");
-    await shows("knobs.6", "charging", ">Charging<", 'stroke="#86efac" stroke-width="10" stroke-linecap');
+    await shows("dial.6", "charging", ">Charging<", 'stroke="#86efac" stroke-width="10" stroke-linecap');
     phone("battery 12 0");
-    await shows("knobs.6", "unplugged", ">Low battery<");
+    await shows("dial.6", "unplugged", ">Low battery<");
     await title("keys.1", "12%", "unplugged");
-    toHubDeck({ event: "willDisappear", action: "dial", context: "knobs.6" });
+    toHubDeck({ event: "willDisappear", action: "dial", context: "dial.6" });
   });
   await step("dial: a press sent as keyDown and keyUp counts once", async () => {
-    keys["knobs.5"] = ["dial", { face: "status", press: "playpause" }];
-    toHubDeck({ event: "willAppear", action: "dial", context: "knobs.5", settings: keys["knobs.5"][1] });
+    keys["dial.5"] = ["dial", { face: "status", press: "playpause" }];
+    toHubDeck({ event: "willAppear", action: "dial", context: "dial.5", settings: keys["dial.5"][1] });
     await sleep(200);
     const count = () => mockOut.split("PlayPause").length - 1;
     const before = count();
-    press("knobs.5");
+    press("dial.5");
     await until(() => count() > before, "the press to arrive");
     await sleep(400);
     assert.equal(count(), before + 1, "one press, not two");
