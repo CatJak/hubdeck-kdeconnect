@@ -1091,8 +1091,9 @@ try {
       assert.ok(Math.abs(rounds - 1600) <= 70, `two rounds take 1.6 s (${rounds} ms): ${JSON.stringify(changes)}`);
     });
     await step("a WebM plays too; of a video with thirty pictures a second every third is shown; a video may be a big file", async () => {
-      settle("p3/dial", { picture: video("moves.webm", 160, 120, 6, 10, VP8) });
-      await sits("p3/dial", { kind: "jpeg", fitted: true, x: -40, y: 0, width: 320, height: 240 }, "a WebM");
+      // of another shape than the MP4 before it, to tell the two apart
+      settle("p3/dial", { picture: video("moves.webm", 200, 120, 6, 10, VP8) });
+      await sits("p3/dial", { kind: "jpeg", fitted: true, x: -80, y: 0, width: 400, height: 240 }, "a WebM");
       let changes = (await watch("p3/dial", 1500)).slice(1);
       assert.ok(changes.length >= 10 && changes.every((c, i) => !i || c[1] === (changes[i - 1][1] + 1) % 6), `each picture in its turn: ${JSON.stringify(changes)}`);
       // twelve pictures in 0.4 s: the dial shows four in that time
@@ -1215,15 +1216,15 @@ try {
         return JSON.parse(ran.stdout);
       };
       const empty = mkdtempSync(join(tmpdir(), "kdc-none-"));
-      assert.deepEqual(elsewhere(empty, {}), { why: "is a video; ffmpeg is needed to play it", note: "missing" });
+      assert.deepEqual(elsewhere(empty, {}), { why: "is a video; ffmpeg is needed to play it", note: "missing", again: "missing" });
       writeFileSync(join(empty, "ffmpeg"), `#!/bin/sh\necho $$ > ${JSON.stringify(join(empty, "pid"))}\nexec sleep 60\n`, { mode: 0o755 });
       const began = Date.now();
-      assert.deepEqual(elsewhere(`${empty}:/usr/bin:/bin`, { first: 400, squares: 400 }), { why: "took too long to read", note: "slow" });
+      assert.deepEqual(elsewhere(`${empty}:/usr/bin:/bin`, { first: 400, squares: 400 }), { why: "took too long to read", note: "slow", again: "slow" });
       assert.ok(Date.now() - began < 3000, "it was not waited for");
       assert.ok(!existsSync(`/proc/${readFileSync(join(empty, "pid"), "utf8").trim()}`), "the ffmpeg that took too long was stopped");
       // one that gives the first picture and then never ends: the video stands still, and why is said
       writeFileSync(join(empty, "ffmpeg"), `#!/bin/sh\ncase "$*" in *mjpeg*) echo $$ > ${JSON.stringify(join(empty, "pid"))}; exec sleep 60;; esac\nPATH=/usr/bin:/bin exec ffmpeg "$@"\n`, { mode: 0o755 });
-      assert.deepEqual(elsewhere(`${empty}:/usr/bin:/bin`, { squares: 400 }), { pixels: [160, 120], note: "it stands still: slow", remark: "is a video that took too long to read: it stands still" });
+      assert.deepEqual(elsewhere(`${empty}:/usr/bin:/bin`, { squares: 400 }), { pixels: [160, 120], note: "it stands still: slow", remark: "is a video that took too long to read: it stands still", again: "slow" });
       assert.ok(!existsSync(`/proc/${readFileSync(join(empty, "pid"), "utf8").trim()}`), "that ffmpeg was stopped too");
     });
     await step("a video too heavy to read in time stands still at its first picture, and the dial says why", async () => {

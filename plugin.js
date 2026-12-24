@@ -932,6 +932,10 @@ const PICTURES_KEPT = 50;
 const PICTURE_LOOK_EVERY = 2000;
 /** A file that takes longer than this to read is given up. */
 const PICTURE_READ_AT_MOST = 30_000;
+/** A file that could not be read for a reason that may pass is tried again after this long; one that takes too long, less often each time. */
+const PICTURE_AGAIN = Number(process.env.KDC_PICTURE_AGAIN) || 60_000;
+/** ffmpeg is stopped when no dial has named its file for this long. */
+const PICTURE_UNNAMED = 1000;
 /** A moving picture is cut anew this long after the dial last zoomed or moved it. */
 const PICTURE_SETTLES = 1000;
 /** How many squares cut out of one picture are kept: the one shown, and the ones just before. */
@@ -939,12 +943,12 @@ const CUTS_KEPT = 3;
 /** What the "Picture: turning the dial" setting can be, besides off. */
 const ADJUSTS = ["zoom", "x", "y"];
 const [ZOOM_MIN, ZOOM_MAX, ZOOM_STEP, MOVE_STEP] = [100, 400, 5, 4];
+/** Milliseconds by a clock that only goes on: the computer's own can be set back, and a moving picture would stand still for as long. */
+const steady = () => performance.now();
 const within = (v, low, high) => Math.min(high, Math.max(low, v));
 /** file -> { zoom (per cent), x, y (-100..100) }: how the picture was zoomed and moved. */
 let framings = {};
 try {
-/** Milliseconds by a clock that only goes on: the computer's own can be set back, and a moving picture would stand still for as long. */
-const steady = () => performance.now();
   const saved = JSON.parse(readFileSync(PICTURES_FILE, "utf8"));
   for (const [file, f] of Object.entries(saved)) {
     if ([f?.zoom, f?.x, f?.y].every(Number.isFinite)) framings[file] = { zoom: within(Math.round(f.zoom), ZOOM_MIN, ZOOM_MAX), x: within(Math.round(f.x), -100, 100), y: within(Math.round(f.y), -100, 100) };
@@ -953,8 +957,9 @@ const steady = () => performance.now();
   // none set up yet
 }
 /**
- * file -> { at, mtime, size, picture, why, loading, turned }: the files looked at, and why one is
- * not shown; `turned`: when the dial last zoomed or moved it. `picture`: { id, mime, data, width,
+ * file -> { at, mtime, size, picture, why, loading, turned, tries, again }: the files looked at, and
+ * why one is not shown; `turned`: when the dial last zoomed or moved it; `again`: when (steady())
+ * it is tried once more, if reading it failed for a reason that may pass, `tries` times so far. `picture`: { id, mime, data, width,
  * height } to go as it is, or { pixels, width, height, cuts } for one that was shrunk: its pixels,
  * and the squares cut out of it for the dial. A GIF that moves, or a video, has `moving` too: { key, frames,
  * lasts, at, until }: the framing its squares were cut for, the squares in the order they show
@@ -962,6 +967,11 @@ const steady = () => performance.now();
  */
 const pictureFiles = new Map();
 let pictureSerial = 0;
+/** The dials' settings, each as text, when a picture last failed for a reason that may pass: once a dial has others, it is tried again at once. */
+let failedUnder = null;
+
+/** Does a dial on screen name this file as its picture? */
+const isNamed = (file) => [...controls.values()].some((c) => c.action === "dial" && pictureFile(c.settings) === file);
 
 /** How a file's picture is zoomed and moved, as dial.js and picture.js take it. */
 function framingOf(file) {
@@ -992,11 +1002,16 @@ function pictureFile(settings) {
 
 /** The dial's background picture with its framing, or null: none picked, not read yet, or not usable. */
 function pictureOf(settings) {
+  const asked = failedUnder && JSON.stringify(settings ?? {});
+  if (failedUnder && !failedUnder.has(asked)) {
+    failedUnder.add(asked);
+    for (const e of pictureFiles.values()) if (e.again < Infinity) [e.at, e.again, e.tries] = [0, 0, 0];
+  }
   const file = pictureFile(settings);
   if (!file) return null;
   let entry = pictureFiles.get(file);
   if (!entry) {
-    entry = { at: 0, mtime: -1, size: -1, picture: null, why: "", loading: false };
+    entry = { at: 0, mtime: -1, size: -1, picture: null, why: "", loading: false, tries: 0, again: Infinity };
     pictureFiles.set(file, entry);
     if (pictureFiles.size > 8) pictureFiles.delete(pictureFiles.keys().next().value);
   }
@@ -1010,6 +1025,11 @@ function pictureOf(settings) {
   const framing = framingOf(file);
   const { pixels, width, height, moving } = entry.picture;
   if (moving && moving.key === framingKey(framing)) {
+    // only now read, or not on a dial for a while: it moves on at once, whatever else the timer waits for
+    if (moves(settings) && steady() >= moving.until) {
+      clearTimeout(movingTimer);
+      movingTimer = setTimeout(playMoving, 0);
+    }
     // with motion off, the first picture stays
     return { ...moving.frames[moves(settings) ? moving.at : 0], width, height, ...framing, fitted: true };
   }
@@ -1025,11 +1045,6 @@ function dialCut(picture, framing) {
     if (picture.cuts.size >= CUTS_KEPT) picture.cuts.delete(picture.cuts.keys().next().value);
     picture.cuts.set(key, cut);
   }
-    // only now read, or not on a dial for a while: it moves on at once, whatever else the timer waits for
-    if (moves(settings) && steady() >= moving.until) {
-      clearTimeout(movingTimer);
-      movingTimer = setTimeout(playMoving, 0);
-    }
   return cut;
 }
 
@@ -1094,7 +1109,7 @@ function loadPicture(file, framing) {
         const worker = new Worker(path.join(__dirname, "picture-worker.js"), { workerData: { file, framing } });
         const timer = setTimeout(() => {
           worker.terminate();
-          resolve({ why: "took too long to read" });
+          resolve({ why: "took too long to read", again: "slow" });
         }, PICTURE_READ_AT_MOST);
         const end = (settle, with_) => {
           clearTimeout(timer);
@@ -1109,9 +1124,22 @@ function loadPicture(file, framing) {
   return job;
 }
 
-/** The same for a video, which ffmpeg reads: one at a time too, in its turn among the pictures. */
+/**
+ * The same for a video, which ffmpeg reads: one at a time too, in its turn among the pictures.
+ * { dropped: true } when no dial names the file any more: the next in turn does not wait for it.
+ */
 function loadVideo(file, reader, framing, shown) {
-  const job = pictureQueue.then(() => videos.load(file, reader, framing, shown));
+  const job = pictureQueue.then(async () => {
+    let [named, dropped] = [steady(), !isNamed(file)];
+    if (dropped) return { dropped };
+    const look = setInterval(() => {
+      if (isNamed(file)) named = steady();
+      dropped ||= steady() - named >= PICTURE_UNNAMED;
+      if (dropped) videos.stop(); // more than once: ffmpeg runs twice on a file
+    }, DIAL_EVERY);
+    const found = await videos.load(file, reader, framing, shown).finally(() => clearInterval(look));
+    return dropped ? { dropped } : found;
+  });
   pictureQueue = job.catch(() => {});
   return job;
 }
@@ -1124,7 +1152,7 @@ function dress(settings) {
 /** Reads the file if it is new or has changed. The plugin goes on meanwhile: a slow disk holds nothing up. */
 async function lookAtPicture(file, entry) {
   entry.loading = true;
-  let [picture, why, changed, note, video, remark] = [null, "", true, "", null, ""];
+  let [picture, why, changed, note, video, remark, aside, again] = [null, "", true, "", null, "", "", ""];
   // a video's first picture shows while ffmpeg cuts its squares, which takes some seconds
   const meanwhile = (pixels) => {
     if (entry.picture) return; // what was there stays until the new one is whole
@@ -1136,8 +1164,10 @@ async function lookAtPicture(file, entry) {
     if (!path.isAbsolute(file)) why = "needs its full path";
     else {
       const s = await stat(file);
-      if (s.mtimeMs === entry.mtime && s.size === entry.size && !toCutAnew(file, entry)) changed = false;
+      const same = s.mtimeMs === entry.mtime && s.size === entry.size;
+      if (same && !toCutAnew(file, entry) && steady() < entry.again) changed = false;
       else {
+        if (!same) entry.tries = 0;
         // a video may be any size: only its first seconds are read, and by ffmpeg
         video = s.isFile() ? await videos.formatOf(file) : null;
         if (!s.isFile()) why = "is not a file";
@@ -1151,9 +1181,15 @@ async function lookAtPicture(file, entry) {
             if (e?.file) throw e; // the file can't be read: said below
             // no thread to be had: as the file is, when it is small enough for that
             logOnce(`the dial's background picture can't be shrunk here: ${e.message}`);
-            found = s.size > pictures.MAX_BYTES ? { why: pictures.tooBig(s.size, pictures.MAX_BYTES) } : pictures.read(await readFile(file));
+            found = { ...(s.size > pictures.MAX_BYTES ? { why: pictures.tooBig(s.size, pictures.MAX_BYTES) } : pictures.read(await readFile(file))), again: "no thread" };
           }
-          ({ picture = null, why = "", note = "", remark = "" } = found);
+          if (found.dropped) {
+            [entry.at, entry.loading] = [0, false]; // it is read when a dial names it again
+            return;
+          }
+          ({ picture = null, why = "", note = "", remark = "", aside = "", again = "" } = found);
+          // the file is as it was, only reading it failed this time: what the dial has of it stays, standing still
+          if (why && again && same && entry.picture) [picture, why, remark] = [{ ...entry.picture, moving: undefined }, "", why];
           if (found.pixels) picture = { pixels: found.pixels, width: found.pixels.width, height: found.pixels.height, cuts: new Map() };
           if (found.pixels && found.moving) {
             const { frames, lasts, cut, mime = "image/png" } = found.moving;
@@ -1172,6 +1208,12 @@ async function lookAtPicture(file, entry) {
   }
   entry.at = Date.now();
   entry.loading = false;
+  if (changed) {
+    // half a minute's work each time for one that takes too long: after 1, 2, 4 ... 64 minutes
+    entry.again = again ? steady() + PICTURE_AGAIN * (again === "slow" ? 2 ** Math.min(entry.tries, 6) : 1) : Infinity;
+    entry.tries = again ? entry.tries + 1 : 0;
+    if (again) failedUnder = new Set([...controls.values()].map((c) => JSON.stringify(c.settings ?? {})));
+  }
   if (!changed || (!picture && !entry.picture && why === entry.why)) return;
   if (picture) picture.id = ++pictureSerial;
   const said = entry.why || entry.remark;
@@ -1182,9 +1224,10 @@ async function lookAtPicture(file, entry) {
   debug(`background picture: ${picture ? `read in ${Date.now() - began} ms, ${Math.ceil(entry.size / 1024)} KB, ` : ""}${entry.said}`);
   // pictures no dial names any more are let go: a shrunk one is a few megabytes
   for (const other of pictureFiles.keys()) {
-    if (other !== file && ![...controls.values()].some((c) => c.action === "dial" && pictureFile(c.settings) === other)) pictureFiles.delete(other);
+    if (other !== file && !isNamed(other)) pictureFiles.delete(other);
   }
   if (why && why !== said) logOnce(`the dial's background picture ${why}`);
+  if (aside) logOnce(`the dial's background picture ${aside}`);
   for (const [context, control] of controls) {
     if (control.action !== "dial" || pictureFile(control.settings) !== file) continue;
     // said on the dial too, once: a plain background with no word why would be a riddle

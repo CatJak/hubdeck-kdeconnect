@@ -163,6 +163,11 @@ function stop() {
   running.kill("SIGKILL");
 }
 
+/** Failures that may pass: the video is worth another try. */
+const PASSING = ["missing", "slow", "stopped"];
+/** A video that took too long plays what was read of it by then, if that is this many squares: a second. */
+const ENOUGH = 1000 / PACE;
+
 const WHY = { missing: "is a video; ffmpeg is needed to play it", slow: "took too long to read", stopped: "was not read", error: "is a video ffmpeg can't read" };
 
 /**
@@ -170,24 +175,26 @@ const WHY = { missing: "is a video; ffmpeg is needed to play it", slow: "took to
  * picture, shrunk) with { moving: { mime, frames, lasts, cut } } when it moves: the dial's
  * squares as JPEG files (base64), cut for `framing`, and how long each stays (ms); or { why }.
  * `note`: what went wrong, for the log; `remark`: why a video stands still, to be said on the
- * dial as `why` is. `reader`: what formatOf() said of the file. `shown(pixels)` is called with
+ * dial as `why` is; `aside`: the same for the log alone; `again`: what failed, when it may go
+ * better another time. `reader`: what formatOf() said of the file. `shown(pixels)` is called with
  * the first picture as soon as there is one: the squares take a few seconds more. Never rejects.
  */
 async function load(file, reader, framing = { zoom: 1, x: 0, y: 0 }, shown = null) {
   const first = await ffmpeg(firstArgs(file, reader), limits.first, file);
   const pixels = ppm(first.out);
-  if (!pixels) return { why: WHY[first.failed || "error"], note: first.said || first.failed || "no picture came out of it" };
+  if (!pixels) return { why: WHY[first.failed || "error"], note: first.said || first.failed || "no picture came out of it", again: PASSING.find((f) => f === first.failed) };
   shown?.(pixels);
   const part = seen(pixels.width, pixels.height, framing);
   const squares = await ffmpeg(squaresArgs(file, reader, { x: part.x / pixels.width, y: part.y / pixels.height, width: part.size / pixels.width, height: part.size / pixels.height }), limits.squares, file);
-  // a file that breaks off part way: the round is the pictures that are whole; one that took too
-  // long stands still
-  const frames = squares.failed && squares.failed !== "error" ? [] : jpegs(squares.out, MOST);
-  if (frames.length < 2) {
+  // a file that breaks off part way, or that took too long: the round is the pictures that are whole
+  const frames = jpegs(squares.out, MOST);
+  const again = PASSING.find((f) => f === squares.failed);
+  if (frames.length < (again ? ENOUGH : 2)) {
     if (!squares.failed) return { pixels }; // a video of one picture
-    return { pixels, note: `it stands still: ${squares.said || squares.failed}`, remark: squares.failed === "slow" ? "is a video that took too long to read: it stands still" : "is a video ffmpeg can't read past its start: it stands still" };
+    return { pixels, note: `it stands still: ${squares.said || squares.failed}`, remark: squares.failed === "slow" ? "is a video that took too long to read: it stands still" : "is a video ffmpeg can't read past its start: it stands still", again };
   }
-  return { pixels, moving: { mime: "image/jpeg", frames: frames.map((f) => f.toString("base64")), lasts: frames.map(() => PACE), cut: frames.length >= MOST } };
+  const moving = { mime: "image/jpeg", frames: frames.map((f) => f.toString("base64")), lasts: frames.map(() => PACE), cut: frames.length >= MOST };
+  return again ? { pixels, moving, aside: `is a video that takes too long to read: its first ${(frames.length * PACE) / 1000} s play` } : { pixels, moving };
 }
 
 module.exports = { format, formatOf, load, stop, firstArgs, squaresArgs, ppm, jpegs, limits, FFMPEG, MOST };
