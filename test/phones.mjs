@@ -246,8 +246,11 @@ test("a look that fails is tried again soon, and one alone does not say offline"
 const IMPATIENT = join(scratch, "impatient.cjs");
 writeFileSync(IMPATIENT, 'const c = require("node:child_process"), real = c.execFile; c.execFile = (program, args, how, done) => real(program, args, { ...how, timeout: how.timeout / 4 }, done);\n');
 test("KDE Connect hanging for some seconds changes nothing on the keys", { bin: { busctl }, env: { NODE_OPTIONS: `--require ${IMPATIENT}` } }, async (b) => {
+  b.phone("notify 1 Messages Mum|Hello");
   b.put("keys.1", "battery");
+  b.put("keys.4", "notifications");
   await b.title("keys.1", "80%");
+  await b.title("keys.4", "1\nMessages: Mum");
   await settled(b);
   const from = b.sent.length;
   const before = asked(b, "deviceNames").length;
@@ -262,6 +265,19 @@ test("KDE Connect hanging for some seconds changes nothing on the keys", { bin: 
   b.phone("battery 79 0");
   await b.title("keys.1", "79%");
   assert.deepEqual(titles(b, "keys.1", from), ["79%"]);
+  assert.deepEqual(titles(b, "keys.4", from), []);
+});
+
+test("a message that could not be read in time is read again", { bin: { busctl }, env: { NODE_OPTIONS: `--require ${IMPATIENT}` } }, async (b) => {
+  b.put("keys.4", "notifications");
+  await b.title("keys.4", "No\nnotifications");
+  await settled(b);
+  put(b, "hold", "phone1/notifications/1 ");
+  b.phone("notify 1 Messages Mum|Hello");
+  await until(() => asked(b, "phone1/notifications/1 ").length, "it to be read");
+  await sleep(2300); // no answer after 2 s: given up
+  put(b, "hold", "");
+  await b.title("keys.4", "1\nMessages: Mum", 6000);
 });
 
 test("the listener that ends is replaced at once, and what it missed is looked up", { bin: { busctl } }, async (b) => {

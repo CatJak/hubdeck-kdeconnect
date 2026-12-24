@@ -88,8 +88,9 @@ test("a change takes the dial only when its words are new, the phone lets it go 
   assert.equal(at(b), "3/3", "and it keeps its place in the list");
   // a copy's progress
   b.phone("update 2 Files Copying now|2 of 40");
-  await b.title("key", "3\nFiles: Copying now");
+  await until(() => reads(b, "2") >= 2, "it to be read");
   await stays(b, "dial", "Hi", 300);
+  assert.equal(b.titles.key, "3\nMessages: Bob", "the key shows the newest that its press dismisses");
   // silent when it came, silent when it changes
   b.phone("hushed 4 Backup Photos|1 of 9");
   await b.title("key", "4\nBackup: Photos");

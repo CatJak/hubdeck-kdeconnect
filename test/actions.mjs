@@ -489,4 +489,22 @@ test("a scroll helper that dies each time is not started again at every turn", p
   assert.ok(starts <= 3, `started ${starts} times`);
 });
 
+// ---- the computer's clock ----
+
+const clock = join(mkdtempSync(join(tmpdir(), "kdc-clock-")), "clock.cjs");
+writeFileSync(clock, `let back = 0; const now = Date.now; Date.now = () => now() - back; process.on("SIGUSR2", () => (back = 3600_000));`);
+test("what is shown for a moment goes in time though the computer's clock is set back meanwhile", { env: { NODE_OPTIONS: `--require ${clock}` } }, async (b) => {
+  b.put("keys.0", "ring");
+  b.put("keys.1", "battery");
+  b.put("dial", "dial", { press: "ring", face: "status" });
+  await b.title("keys.1", "80%");
+  b.press("keys.0");
+  b.press("dial");
+  await b.title("keys.0", "Ringing…");
+  await b.shows("dial", "Ringing");
+  b.plugin.kill("SIGUSR2");
+  await b.title("keys.0", null, 3500);
+  await b.shows("dial", "Battery", 3500);
+});
+
 await run();

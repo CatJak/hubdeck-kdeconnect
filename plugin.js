@@ -95,6 +95,8 @@ const ROOT = "/modules/kdeconnect";
 const IFACE = "org.kde.kdeconnect.device";
 const RINGING_FOR_AT_MOST = 60_000; // KDE Connect does not say when a call is answered elsewhere
 const ARMED_FOR = 3_000;
+/** Milliseconds by a clock that only goes on: the computer's own can be set back, and what is shown for a moment would stay for as long. */
+const steady = () => performance.now();
 
 // ---------- D-Bus through busctl ----------
 
@@ -149,8 +151,6 @@ const devicePath = (id, plugin = "") => `${ROOT}/devices/${id}${plugin ? "/" + p
 let phones = new Map();
 /** id -> { battery, ringing, missed, notes } */
 const known = new Map();
-/** The daemon's unique bus name, to tell its own messages apart. */
-let daemonOwner = "";
 
 function phone(id) {
   if (!known.has(id)) known.set(id, { battery: null, network: null, media: null, ringing: null, missed: [], notes: new Map() });
@@ -219,12 +219,10 @@ async function lookAtPhones() {
     const [names] = await call(ROOT, "org.kde.kdeconnect.daemon", "deviceNames", "bb", true, true);
     phones = await inOrder(names ?? {});
     daemonUp = true;
-    daemonOwner = (await ownerNow()) ?? daemonOwner;
   } catch (e) {
     answered = false;
     daemonUp = false;
     const owner = await ownerNow();
-    daemonOwner = owner ?? daemonOwner;
     running = owner !== "" && e.code !== "ENOENT"; // without busctl nothing can be told
     // one slow answer is not the phone leaving: it takes two in a row, or KDE Connect not running
     if (!running || unanswered) {
@@ -319,6 +317,7 @@ async function loadNote(id, noteId, said = "") {
     p = await props(`${devicePath(id, "notifications")}/${noteId}`, `${IFACE}.notifications.notification`, "appName", "title", "text", "dismissable", "silent", "isConversation");
   } catch (e) {
     if (reading) logOnce(`notification ${noteId}: ${e.message}`);
+    if (reading && e.unheard) throw e; // no answer in time: what is known of it stays
   }
   if (!reading) return false;
   reading = "";
@@ -337,7 +336,7 @@ async function loadNote(id, noteId, said = "") {
  * progress) is read once it pauses, or a few times a second at most, not once per update. KDE
  * Connect's master announces an update twice, which is read once too.
  */
-function noteChanged(id, noteId, posted) {
+function noteChanged(id, noteId, posted, tries = 0) {
   const key = `${id}/${noteId}`;
   const waiting = noteReads.get(key);
   if (waiting) {
@@ -346,13 +345,16 @@ function noteChanged(id, noteId, posted) {
   }
   const read = { posted };
   noteReads.set(key, read);
+  const late = (e) => {
+    if (e.unheard && tries < 5) setTimeout(noteChanged, 2000, id, noteId, read.posted, tries + 1);
+  };
   const job = async () => {
     if (noteReads.get(key) !== read) return; // taken back meanwhile
     noteReads.delete(key);
     if (await loadNote(id, noteId, read.posted ? "posted" : "updated")) dialsOnNew(id, noteId);
     renderAll();
   };
-  setTimeout(() => inTurn(job), 150);
+  setTimeout(() => inTurn(job).catch(late), 150);
 }
 
 /** Drops a notification that is gone, or all of a phone's, and what is still to be read of it. */
@@ -378,7 +380,7 @@ const postedOrder = new Intl.Collator("en", { numeric: true }).compare;
 
 /** id -> the reading of its list that waits for its turn: asked for again meanwhile, it is still done once. */
 const listReads = new Map();
-/** Makes the phone's notifications here what its list says. True when the list could be read. */
+/** Makes the phone's notifications here what its list says. Resolves with false when there was no answer in time: what was known stays. */
 function loadNotes(id) {
   if (!listReads.has(id)) listReads.set(id, inTurn(() => readList(id)));
   return listReads.get(id);
@@ -394,8 +396,9 @@ async function readList(id) {
     return true;
   } catch (e) {
     logOnce(`notifications of ${phones.get(id) ?? id}: ${e.message}`);
-    notes.clear();
-    return false;
+    if (e.unheard) return false;
+    notes.clear(); // the notifications plugin is off on this phone
+    return true;
   }
 }
 
@@ -632,24 +635,24 @@ const asShown = (id, [noteId, note]) => `${id}/${noteId} ${note.at}`;
 
 function showing(context, what) {
   const before = onScreen.get(context);
-  if (before?.what !== what) onScreen.set(context, { what, since: before ? Date.now() : 0 });
+  if (before?.what !== what) onScreen.set(context, { what, since: before ? steady() : -SEEN_AFTER });
 }
 
 /** Was this on the control long enough, at the time of the press, for the press to be meant for it? */
-function wasSeen(context, what, pressed = Date.now()) {
-  const now = onScreen.get(context) ?? { what: "", since: 0 };
+function wasSeen(context, what, pressed = steady()) {
+  const now = onScreen.get(context) ?? { what: "", since: -SEEN_AFTER };
   return now.what === what && pressed - now.since >= SEEN_AFTER;
 }
 
 /** What is on the control now came with the user's own turn or press: the next press is for it, however soon. `what`: if it is this, and nothing else came meanwhile. */
 function broughtByUser(context, what = null) {
   const now = onScreen.get(context);
-  if (now && (what === null || now.what === what)) now.since = 0;
+  if (now && (what === null || now.what === what)) now.since = -SEEN_AFTER;
 }
 
 function look(context, { action, settings }) {
   const notice = notices.get(context);
-  if (notice && notice.until > Date.now()) return { title: notice.text, state: false };
+  if (notice && notice.until > steady()) return { title: notice.text, state: false };
   const id = resolve(settings);
   const p = id ? phone(id) : null;
   switch (action) {
@@ -675,7 +678,7 @@ function look(context, { action, settings }) {
       const next = newestToDismiss(notes);
       showing(context, next ? asShown(id, next) : "");
       if (!notes.length) return { title: settings?.app ? `No ${short(String(settings.app), 12)}\nnotifications` : "No\nnotifications", state: false };
-      const [, newest] = notes.at(-1);
+      const [, newest] = next ?? notes.at(-1); // the one a press dismisses, if any can be
       const what = settings?.app ? newest.title : `${newest.appName}: ${newest.title}`;
       return { title: `${notes.length}\n${short(what)}`, state: true };
     }
@@ -738,7 +741,7 @@ function drawing(context, draws) {
 }
 
 function notice(context, text, ms = 2000) {
-  const mine = { text, until: Date.now() + ms };
+  const mine = { text, until: steady() + ms };
   notices.set(context, mine);
   render(context);
   setTimeout(() => {
@@ -771,7 +774,7 @@ async function press(context, { action, settings }) {
         return renderAll();
       }
       case "notifications": {
-        const pressed = Date.now();
+        const pressed = steady();
         await loadNotes(id); // what the phone has now, in case a change went unannounced
         const notes = filtered(phone(id), settings);
         log(`notifications: ${phones.get(id)} has ${phone(id).notes.size}, ${notes.length} shown on ${context}`);
@@ -874,7 +877,7 @@ async function mediaPress(context, id, settings) {
 /** A turn that waited this long for the one before it is dropped (ms): the hand has long gone on. */
 const TURN_WAITS = 1000;
 /** Takes the turns that wait, each [when, ticks], and adds up those that still count. */
-const addUp = (turns) => turns.splice(0).reduce((sum, [at, ticks]) => (Date.now() - at < TURN_WAITS ? sum + ticks : sum), 0);
+const addUp = (turns) => turns.splice(0).reduce((sum, [at, ticks]) => (steady() - at < TURN_WAITS ? sum + ticks : sum), 0);
 
 /** A turn this soon after the last one goes on from the volume asked for then (ms): the phone takes a moment to change it and to say so. */
 const STILL_TURNING = 2500;
@@ -886,9 +889,9 @@ const phoneVolumes = new Map();
  * to 100), or null when nothing plays there: KDE Connect has no volume to set then.
  */
 async function turnPhoneVolume(id, ticks, show) {
-  if (!phoneVolumes.has(id)) phoneVolumes.set(id, { turns: [], show, asked: 0, at: 0, busy: false });
+  if (!phoneVolumes.has(id)) phoneVolumes.set(id, { turns: [], show, asked: 0, at: -STILL_TURNING, busy: false });
   const v = phoneVolumes.get(id);
-  v.turns.push([Date.now(), ticks]);
+  v.turns.push([steady(), ticks]);
   v.show = show;
   if (v.busy) return;
   v.busy = true;
@@ -903,9 +906,9 @@ async function turnPhoneVolume(id, ticks, show) {
         v.show(null);
         continue;
       }
-      const next = Math.min(100, Math.max(0, (Date.now() - v.at < STILL_TURNING ? v.asked : volume) + by));
+      const next = Math.min(100, Math.max(0, (steady() - v.at < STILL_TURNING ? v.asked : volume) + by));
       await run("busctl", ["--user", "set-property", SERVICE, path, iface, "volume", "i", String(next)]);
-      [v.asked, v.at] = [next, Date.now()];
+      [v.asked, v.at] = [next, steady()];
       v.show(next);
     }
   } finally {
@@ -1118,7 +1121,7 @@ function dialAt(d, id, notes) {
 
 /** Shows the message at this place of its list on the dial. */
 function dialMessage(context, d, id, notes, at) {
-  Object.assign(d, { mode: "message", note: `${id}/${notes[at][0]}`, index: at, touched: Date.now(), overlay: null });
+  Object.assign(d, { mode: "message", note: `${id}/${notes[at][0]}`, index: at, touched: steady(), overlay: null });
   renderDial(context);
 }
 
@@ -1132,8 +1135,8 @@ function dialCall(d, p) {
 
 function dialPicture(context, { settings }) {
   const d = dialOf(context, settings);
-  const now = Date.now();
-  if (d.overlay && d.overlay.until > now) {
+  const [now, at] = [Date.now(), steady()];
+  if (d.overlay && d.overlay.until > at) {
     showing(context, "");
     return d.overlay.uri;
   }
@@ -1148,17 +1151,17 @@ function dialPicture(context, { settings }) {
   }
   const notes = dialNotes(p, settings);
   const stays = popupMs(settings);
-  if (d.mode === "message" && notes.length && now - d.touched < stays) {
+  if (d.mode === "message" && notes.length && at - d.touched < stays) {
     showing(context, asShown(id, notes[dialAt(d, id, notes)]));
     // the ring of time left moves in half-second steps
-    const left = 1 - (Math.floor((now - d.touched) / 500) * 500) / stays;
+    const left = 1 - (Math.floor((at - d.touched) / 500) * 500) / stays;
     return draw.message(notes[d.index][1], d.index, notes.length, { left, now });
   }
-  if (d.mode !== "idle") debug(`dial ${context}: mode ${d.mode} -> idle (${notes.length ? `shown ${Math.round((now - d.touched) / 1000)} s of ${stays / 1000}` : "no messages left"})`);
+  if (d.mode !== "idle") debug(`dial ${context}: mode ${d.mode} -> idle (${notes.length ? `shown ${Math.round((at - d.touched) / 1000)} s of ${stays / 1000}` : "no messages left"})`);
   d.mode = "idle";
   showing(context, "");
   // the picture being zoomed or moved: shown as it sits, for a moment after the last turn
-  if (d.framing && d.framing.until > now && FACES[d.face] !== "weather") return draw.framing(d.framing.what);
+  if (d.framing && d.framing.until > at && FACES[d.face] !== "weather") return draw.framing(d.framing.what);
   const waiting = notes.length;
   switch (FACES[d.face]) {
     case "weather": {
@@ -1206,7 +1209,7 @@ function dialOverlay(context, picture, ms = 1500) {
   if (!d || !seen(context)) return;
   drawing(context, () => {
     dress(controls.get(context)?.settings);
-    d.overlay = { uri: picture(), until: Date.now() + ms };
+    d.overlay = { uri: picture(), until: steady() + ms };
   });
   renderDial(context);
 }
@@ -1363,7 +1366,7 @@ async function dialPressed(context, { settings }) {
       if (!note.dismissable) return dialOverlay(context, () => draw.notice("The phone keeps this one"));
       const next = notes[at - 1] ?? notes[at + 1];
       await dismiss(id, noteId);
-      d.touched = Date.now();
+      d.touched = steady();
       renderAll();
       return broughtByUser(context, next ? asShown(id, next) : "");
     }
@@ -1406,7 +1409,7 @@ const volumeTurns = [];
 /** wpctl answers at once or hangs: longer than this it is given up (ms). */
 const WPCTL_AT_MOST = 3000;
 async function systemVolume(context, ticks) {
-  volumeTurns.push([Date.now(), ticks]);
+  volumeTurns.push([steady(), ticks]);
   if (volumeBusy) return;
   volumeBusy = true;
   try {
@@ -1498,8 +1501,6 @@ const CUTS_KEPT = 3;
 /** What the "Picture: turning the dial" setting can be, besides off. */
 const ADJUSTS = ["zoom", "x", "y"];
 const [ZOOM_MIN, ZOOM_MAX, ZOOM_STEP, MOVE_STEP] = [100, 400, 5, 4];
-/** Milliseconds by a clock that only goes on: the computer's own can be set back, and a moving picture would stand still for as long. */
-const steady = () => performance.now();
 const within = (v, low, high) => Math.min(high, Math.max(low, v));
 /** file -> { zoom (per cent), x, y (-100..100) }: how the picture was zoomed and moved. */
 let framings = {};
@@ -1821,7 +1822,7 @@ function adjustPicture(context, d, settings, ticks) {
   framings[file] = f;
   for (const old of Object.keys(framings).slice(0, -PICTURES_KEPT)) delete framings[old];
   framingsTimer ??= setTimeout(saveFramings, 600); // one write for a run of turns
-  d.framing = { what, until: Date.now() + 1500 };
+  d.framing = { what, until: steady() + 1500 };
   debug(`dial ${context}: picture ${what} -> ${f[what]}`);
 }
 
@@ -2109,7 +2110,7 @@ function debugDial(context, settings) {
   }
   const id = resolve(settings);
   const notes = dialNotes(id ? phone(id) : null, settings).length;
-  return `face=${FACES[d.face]} mode=${d.mode} index=${d.index} pick=${d.pick} view=${d.view.mode}/${d.view.hour} overlay=${d.overlay && d.overlay.until > Date.now() ? "yes" : "no"} messages=${notes} phone=${id ? "found" : "none"}${weather}`;
+  return `face=${FACES[d.face]} mode=${d.mode} index=${d.index} pick=${d.pick} view=${d.view.mode}/${d.view.hour} overlay=${d.overlay && d.overlay.until > steady() ? "yes" : "no"} messages=${notes} phone=${id ? "found" : "none"}${weather}`;
 }
 
 /** The weather face's situation, without starting a search or a download. */
