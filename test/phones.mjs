@@ -176,4 +176,69 @@ test("a look that fails is tried again soon, and one alone does not say offline"
   assert.equal(b.titles["keys.9"], "Away mode\non");
 });
 
+test("KDE Connect hanging for some seconds changes nothing on the keys", { bin: { busctl } }, async (b) => {
+  b.put("keys.1", "battery");
+  await b.title("keys.1", "80%");
+  await sleep(600);
+  const from = b.sent.length;
+  const before = asked(b, "deviceNames").length;
+  b.mock.kill("SIGSTOP");
+  try {
+    process.kill(Number(asked(b, "monitor").at(-1).split(" ")[0])); // its restart is followed by a look
+    await until(() => asked(b, "deviceNames").length > before, "a look");
+    await sleep(8600); // no answer after 8 s: given up
+  } finally {
+    b.mock.kill("SIGCONT");
+  }
+  b.phone("battery 79 0");
+  await b.title("keys.1", "79%");
+  assert.deepEqual(titles(b, "keys.1", from), ["79%"]);
+});
+
+test("the listener that ends is replaced at once, and what it missed is looked up", { bin: { busctl } }, async (b) => {
+  b.put("keys.1", "battery");
+  await b.title("keys.1", "80%");
+  await sleep(600);
+  for (const charge of [33, 34]) {
+    const listener = asked(b, "monitor").length;
+    process.kill(Number(asked(b, "monitor").at(-1).split(" ")[0]));
+    b.phone(`battery ${charge} 0`);
+    await until(() => asked(b, "monitor").length > listener, "a new listener", 2500);
+    await b.title("keys.1", `${charge}%`, 2500);
+  }
+});
+
+// every letter of more than a byte comes in two pieces
+const torn = `#!/bin/sh
+PATH=\${PATH#*:}
+case "$*" in *monitor*) ;; *) exec busctl "$@" ;; esac
+busctl "$@" | python3 -Iuc '
+import os, time
+while b := os.read(0, 1):
+    os.write(1, b)
+    if b[0] > 127: time.sleep(0.03)
+'
+`;
+test("letters of several bytes arrive whole, also when the listener's output is cut in them", { bin: { busctl: torn } }, async (b) => {
+  b.put("keys.2", "calls");
+  await sleep(600);
+  b.phone("ring Żółć");
+  await until(() => b.titles["keys.2"]?.startsWith("Calling"), "the call");
+  assert.equal(b.titles["keys.2"], "Calling\nŻółć");
+});
+
+// long waits in the plugin take a twentieth of their time (but not how long a program may take)
+const HURRY = join(scratch, "hurry.cjs");
+writeFileSync(HURRY, "const real = setTimeout; globalThis.setTimeout = (f, ms, ...more) => real(f, ms >= 5000 ? ms / 20 : ms, ...more);\n");
+test("without busctl the log says so once, and it is found once it is there", { env: { PATH: join(scratch, "none"), NODE_OPTIONS: `--require ${HURRY}` } }, async (b) => {
+  b.put("keys.1", "battery");
+  await b.title("keys.1", "Phone\noffline");
+  await sleep(4000);
+  const said = b.logs.filter((l) => /busctl/.test(l));
+  assert.equal(said.length, 1, JSON.stringify(said));
+  mkdirSync(join(scratch, "none"), { recursive: true });
+  writeFileSync(join(scratch, "none", "busctl"), `#!/bin/sh\nPATH=${process.env.PATH}\nexec busctl "$@"\n`, { mode: 0o755 });
+  await b.title("keys.1", "80%", 6000);
+});
+
 await run();

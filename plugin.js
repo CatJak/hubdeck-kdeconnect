@@ -326,6 +326,10 @@ async function loadNotes(id) {
 // ---------- events from KDE Connect ----------
 
 let monitor = null;
+/** How long to wait before the listener is started again when it ended: at once, then longer while it keeps ending. */
+const MONITOR_AGAIN = [200, 1_000, 5_000, 15_000, 60_000];
+/** How often in a row it ended soon after its start. */
+let monitorEnds = 0;
 
 function startMonitor() {
   const matches = [
@@ -334,10 +338,35 @@ function startMonitor() {
     "type='method_call',interface='org.freedesktop.Notifications',member='CloseNotification'",
     // KDE Connect started, quit or restarted
     `type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='${SERVICE}'`,
+    // what ownerNow() asks: see `knock` below
+    `type='method_call',interface='org.freedesktop.DBus',member='GetNameOwner',arg0='${SERVICE}'`,
   ];
-  monitor = spawn("busctl", ["--user", "--json=short", "monitor", ...matches.map((m) => `--match=${m}`)], { stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn("busctl", ["--user", "--json=short", "monitor", ...matches.map((m) => `--match=${m}`)], { stdio: ["ignore", "pipe", "pipe"] });
+  monitor = child;
+  const began = Date.now();
+  let [listens, ended] = [false, false];
+  // busctl does not say when it starts to listen, so the bus is asked something it hears as well,
+  // until it does. What changed before that went unheard: it is looked up then
+  const knock = async (times) => {
+    if (listens || ended) return;
+    await ownerNow();
+    if (times > 1) setTimeout(knock, 200, times - 1);
+    else if (!listens && !ended) refreshPhones();
+  };
+  setTimeout(knock, 200, 20);
+  const end = (wait) => {
+    if (ended) return;
+    ended = true;
+    monitor = null;
+    if (Date.now() - began > 60_000) monitorEnds = 0;
+    wait ??= MONITOR_AGAIN[Math.min(monitorEnds++, MONITOR_AGAIN.length - 1)];
+    if (!quitting) setTimeout(startMonitor, wait);
+  };
   let buffer = "";
-  monitor.stdout.on("data", (chunk) => {
+  child.stdout.setEncoding("utf8"); // a letter of several bytes may come in two pieces
+  child.stdout.on("data", (chunk) => {
+    if (!listens) refreshPhones();
+    listens = true;
     buffer += chunk;
     let nl;
     while ((nl = buffer.indexOf("\n")) >= 0) {
@@ -351,12 +380,12 @@ function startMonitor() {
       }
     }
   });
-  monitor.stderr.on("data", (d) => log(`busctl monitor: ${String(d).trim()}`));
-  monitor.on("error", (e) => log(`cannot run busctl: ${e.message}`));
-  monitor.on("exit", () => {
-    monitor = null;
-    if (!quitting) setTimeout(startMonitor, 3000);
+  child.stderr.on("data", (d) => logOnce(`busctl monitor: ${String(d).trim()}`));
+  child.on("error", (e) => {
+    logOnce(`cannot run busctl: ${e.message}`);
+    end(MONITOR_AGAIN.at(-1)); // it is not there: no use in trying often
   });
+  child.on("exit", () => end());
 }
 
 /** id -> reads the phone's media, one read at a time: a player that starts announces several changes at once. */
@@ -369,6 +398,7 @@ function mediaChanged(id) {
 function onBusMessage(m) {
   const data = m.payload?.data ?? [];
   if (m.type === "method_call") {
+    if (m.member === "GetNameOwner") return; // only shows that the listener listens
     if (m.sender === daemonOwner) endRinging();
     return;
   }
