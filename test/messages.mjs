@@ -73,6 +73,36 @@ test("a changed notification takes the dial, though releases only say it on the 
   assert.equal(reads(b, "1"), before + 1, "read once");
 });
 
+test("a change takes the dial only when its words are new, the phone lets it go and it isn't silent", {}, async (b) => {
+  b.put("dial", "dial", DIAL);
+  b.put("key", "notifications");
+  b.phone("notify 1 Messages Mum|Hello");
+  b.phone("sticky 2 Files Copying|1 of 40");
+  b.phone("notify 3 Messages Bob|Hi");
+  await b.shows("dial", "Hi");
+  // the same words again
+  let before = reads(b, "1");
+  b.phone("updated 1 Messages Mum|Hello");
+  await until(() => reads(b, "1") > before, "it to be read again");
+  await stays(b, "dial", "Hi", 400);
+  assert.equal(at(b), "3/3", "and it keeps its place in the list");
+  // a copy's progress
+  b.phone("update 2 Files Copying now|2 of 40");
+  await b.title("key", "3\nFiles: Copying now");
+  await stays(b, "dial", "Hi", 300);
+  // silent when it came, silent when it changes
+  b.phone("hushed 4 Backup Photos|1 of 9");
+  await b.title("key", "4\nBackup: Photos");
+  await stays(b, "dial", "Hi", 300);
+  b.phone("update 4 Backup Photos saved|9 of 9");
+  await b.title("key", "4\nBackup: Photos saved");
+  await stays(b, "dial", "Hi", 300);
+  b.turn("dial", 1);
+  b.turn("dial", 1);
+  await b.shows("dial", "Backup");
+  assert.doesNotMatch(b.words("dial"), /now/, "a silent one has no age");
+});
+
 // ---------- the phone coming back ----------
 
 test("after a reconnect the old messages come back quietly, with no age", {}, async (b) => {
@@ -110,6 +140,119 @@ test("an old message can't pass for a new one with its number, after a reconnect
   b.phone("quiet 1 Messages Newer");
   b.phone("storm 1");
   await b.title("key", "1\nMessages: Newer");
+});
+
+// ---------- what a press dismisses ----------
+
+test("the dial stays on its message when others come and go, and a press dismisses that one", {}, async (b) => {
+  b.put("dial", "dial", DIAL);
+  for (const [id, who] of [[1, "Ann"], [2, "Bob"], [3, "Cid"], [4, "Dee"]]) b.phone(`notify ${id} Messages ${who}|from ${who}`);
+  await b.shows("dial", "from Dee");
+  b.turn("dial", -1);
+  await b.shows("dial", "from Cid");
+  b.phone("unnotify 1");
+  await until(() => at(b) === "2/3", "the list to get shorter");
+  assert.match(b.words("dial"), /from Cid/);
+  // one that isn't news moves to the end: the dial's place in the list moves, not the dial
+  b.phone("sticky 5 Files Copying|1 of 4");
+  await b.shows("dial", "1 of 4");
+  b.turn("dial", -1);
+  b.turn("dial", -1);
+  await b.shows("dial", "from Cid");
+  b.phone("unnotify 2");
+  await until(() => at(b) === "1/3", "the list to get shorter again");
+  b.press("dial");
+  await b.called("dismiss");
+  await b.shows("dial", "from Dee");
+  assert.deepEqual(b.calls("dismiss"), ["dismiss 3"]);
+  // the next press is for the one the first brought: the user's own doing needs no wait
+  b.press("dial");
+  await b.called("dismiss 4");
+  // two presses at once are both for the one that shows
+  for (const [id, who] of [[6, "Eve"], [7, "Fay"]]) b.phone(`notify ${id} Messages ${who}|from ${who}`);
+  await b.shows("dial", "from Fay");
+  await sleep(SEEN);
+  b.press("dial");
+  b.press("dial");
+  await b.called("dismiss 7");
+  await stays(b, "dial", "from", 1000);
+  assert.match(b.words("dial"), /from Eve/);
+  assert.deepEqual(b.calls("dismiss 6"), []);
+});
+
+test("the message shown is cleared on the phone as the dial is pressed: the one in its place stays", {}, async (b) => {
+  b.put("dial", "dial", DIAL);
+  for (const [id, who] of [[1, "Ann"], [2, "Bob"], [3, "Cid"]]) b.phone(`notify ${id} Messages ${who}|from ${who}`);
+  await b.shows("dial", "from Cid");
+  b.phone("unnotify 3");
+  await b.shows("dial", "from Bob"); // its neighbour
+  b.press("dial");
+  await stays(b, "dial", "from Bob", SEEN);
+  assert.deepEqual(b.calls("dismiss"), [], "nothing the user has not seen");
+  b.press("dial");
+  await b.called("dismiss 2");
+  // the last one goes: the press was not for the face's own job either
+  await b.shows("dial", "from Ann");
+  b.phone("unnotify 1");
+  await b.shows("dial", FACE);
+  b.press("dial");
+  await sleep(SEEN);
+  assert.deepEqual(b.calls("PlayPause"), []);
+  b.press("dial");
+  await b.called("PlayPause");
+});
+
+test("a message takes the dial just as it is pressed: it stays until the next press", {}, async (b) => {
+  b.put("dial", "dial", DIAL);
+  b.phone("notify 1 Messages Ann|from Ann");
+  await b.shows("dial", "from Ann");
+  await sleep(SEEN);
+  b.phone("notify 2 Messages Bob|from Bob");
+  await b.shows("dial", "from Bob");
+  b.press("dial");
+  await stays(b, "dial", "from Bob", SEEN);
+  assert.deepEqual(b.calls("dismiss"), []);
+  // its words change under the finger
+  b.phone("update 2 Messages Bob|wait, one more thing");
+  await b.shows("dial", "one more thing");
+  b.press("dial");
+  await stays(b, "dial", "one more thing", SEEN);
+  assert.deepEqual(b.calls("dismiss"), []);
+  b.press("dial");
+  await b.called("dismiss 2");
+});
+
+test("a message covered by a missed call is not dismissed unseen", {}, async (b) => {
+  b.put("dial", "dial", DIAL);
+  b.phone("notify 1 Messages Ann|from Ann");
+  await b.shows("dial", "from Ann");
+  await sleep(SEEN);
+  b.phone("missed Bob");
+  await b.shows("dial", "Missed call");
+  await sleep(SEEN);
+  b.press("dial"); // away with the notice
+  await b.shows("dial", "from Ann");
+  assert.deepEqual(b.calls("dismiss"), []);
+  await sleep(SEEN);
+  b.press("dial");
+  await b.called("dismiss 1");
+});
+
+test("a key pressed just as another message comes doesn't dismiss that one", {}, async (b) => {
+  b.put("key", "notifications");
+  b.phone("notify 1 Messages Ann");
+  await b.title("key", "1\nMessages: Ann");
+  await sleep(SEEN);
+  b.phone("notify 2 Messages Bob");
+  await b.title("key", "2\nMessages: Bob");
+  b.press("key");
+  await sleep(SEEN);
+  assert.deepEqual(b.calls("dismiss"), []);
+  b.press("key");
+  await b.called("dismiss 2");
+  await b.title("key", "1\nMessages: Ann");
+  b.press("key"); // brought by the press before: no wait
+  await b.called("dismiss 1");
 });
 
 // ---------- the list ----------

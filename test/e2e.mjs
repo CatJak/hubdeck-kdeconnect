@@ -438,6 +438,7 @@ try {
     await title("keys.5", "1\nBob", "filtered to Messages");
   });
   await step("pressing dismisses the newest notification", async () => {
+    await sleep(800); // a press in the moment a message comes is not taken for that one
     press("keys.4");
     await called("dismiss n2");
     await title("keys.4", "1\nWhatsApp: Hi there", "after dismissing");

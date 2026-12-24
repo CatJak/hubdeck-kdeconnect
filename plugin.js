@@ -398,6 +398,17 @@ async function readList(id) {
   }
 }
 
+/** Dismisses a notification on the phone, and here at once. */
+async function dismiss(id, noteId) {
+  try {
+    await call(`${devicePath(id, "notifications")}/${noteId}`, `${IFACE}.notifications.notification`, "dismiss");
+  } catch (e) {
+    // it may have gone in the same moment, by itself or by the press before: that is as well
+    if (!(await loadNotes(id)) || phone(id).notes.has(noteId)) throw e;
+  }
+  dropNotes(id, noteId);
+}
+
 // ---------- events from KDE Connect ----------
 
 let monitor = null;
@@ -579,6 +590,33 @@ function short(s, n = 22) {
  */
 const label = (text) => text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "").replaceAll("{", "{\u2060");
 
+/**
+ * A press sooner than this (ms) after another message came on a key or dial by itself was meant for
+ * what was there before: nothing is dismissed that nobody has seen.
+ */
+const SEEN_AFTER = 700;
+/** context -> { what, since }: the message a key's press would dismiss, or what a dial shows (a message, "call", or "" for its face), and since when. */
+const onScreen = new Map();
+/** A message as onScreen has it: another one once its words are news. */
+const asShown = (id, [noteId, note]) => `${id}/${noteId} ${note.at}`;
+
+function showing(context, what) {
+  const before = onScreen.get(context);
+  if (before?.what !== what) onScreen.set(context, { what, since: before ? Date.now() : 0 });
+}
+
+/** Was this on the control long enough, at the time of the press, for the press to be meant for it? */
+function wasSeen(context, what, pressed = Date.now()) {
+  const now = onScreen.get(context) ?? { what: "", since: 0 };
+  return now.what === what && pressed - now.since >= SEEN_AFTER;
+}
+
+/** What is on the control now came with the user's own turn or press: the next press is for it, however soon. `what`: if it is this, and nothing else came meanwhile. */
+function broughtByUser(context, what = null) {
+  const now = onScreen.get(context);
+  if (now && (what === null || now.what === what)) now.since = 0;
+}
+
 function look(context, { action, settings }) {
   const notice = notices.get(context);
   if (notice && notice.until > Date.now()) return { title: notice.text, state: false };
@@ -604,6 +642,8 @@ function look(context, { action, settings }) {
     case "notifications": {
       if (!p) return { title: "Phone\noffline", state: false };
       const notes = filtered(p, settings);
+      const next = newestToDismiss(notes);
+      showing(context, next ? asShown(id, next) : "");
       if (!notes.length) return { title: settings?.app ? `No ${short(String(settings.app), 12)}\nnotifications` : "No\nnotifications", state: false };
       const [, newest] = notes.at(-1);
       const what = settings?.app ? newest.title : `${newest.appName}: ${newest.title}`;
@@ -625,6 +665,8 @@ function look(context, { action, settings }) {
       return { title: null, state: false };
   }
 }
+
+const newestToDismiss = (notes) => notes.findLast(([, n]) => n.dismissable);
 
 function filtered(p, settings) {
   const app = String(settings?.app ?? "").trim().toLowerCase();
@@ -699,17 +741,21 @@ async function press(context, { action, settings }) {
         return renderAll();
       }
       case "notifications": {
+        const pressed = Date.now();
         await loadNotes(id); // what the phone has now, in case a change went unannounced
         const notes = filtered(phone(id), settings);
         log(`notifications: ${phones.get(id)} has ${phone(id).notes.size}, ${notes.length} shown on ${context}`);
-        const newest = notes.findLast(([, n]) => n.dismissable);
+        const newest = newestToDismiss(notes);
         if (!newest) {
           renderAll();
           return notice(context, notes.length ? "Can't dismiss\nthis one" : "Nothing to\ndismiss");
         }
-        await call(`${devicePath(id, "notifications")}/${newest[0]}`, `${IFACE}.notifications.notification`, "dismiss");
-        phone(id).notes.delete(newest[0]);
-        return renderAll();
+        // it came as the key was pressed: it shows now, and the next press is for it
+        if (!wasSeen(context, asShown(id, newest), pressed)) return renderAll();
+        const next = newestToDismiss(notes.filter((n) => n !== newest));
+        await dismiss(id, newest[0]);
+        renderAll();
+        return broughtByUser(context, next ? asShown(id, next) : "");
       }
       case "sms":
         return await sms(context, id, settings);
@@ -1005,7 +1051,7 @@ function comeBack() {
 const FACES = ["clock", "weather", "status"];
 /** How often the dial is looked at again: the weather's sky moves at this pace. */
 const DIAL_EVERY = 200;
-/** context -> { face, mode: "idle" | "message", index, touched, overlay: { uri, until }, view, pick, callHidden, framing: { what, until } } */
+/** context -> { face, mode: "idle" | "message", note ("phone/number" of the one shown), index (where it was in the list), touched, overlay: { uri, until }, view, pick, callHidden, framing: { what, until } } */
 const dials = new Map();
 /** context -> the picture last sent */
 const dialShown = new Map();
@@ -1021,7 +1067,7 @@ const seen = (context) => controls.has(context) && /^([^/]+\/)?(dial|keys)(\.\d+
 function dialOf(context, settings) {
   if (!dials.has(context)) {
     const face = FACES.indexOf(settings?.face ?? "clock");
-    dials.set(context, { face: face < 0 ? 0 : face, mode: "idle", index: 0, touched: 0, overlay: null, view: { hour: 0, mode: 0 }, pick: 0, callHidden: 0, framing: null });
+    dials.set(context, { face: face < 0 ? 0 : face, mode: "idle", note: "", index: 0, touched: 0, overlay: null, view: { hour: 0, mode: 0 }, pick: 0, callHidden: 0, framing: null });
   }
   return dials.get(context);
 }
@@ -1030,6 +1076,20 @@ function dialOf(context, settings) {
 function dialNotes(p, settings) {
   const apps = String(settings?.apps ?? "").split(",").map((a) => a.trim().toLowerCase()).filter(Boolean);
   return [...(p?.notes ?? [])].filter(([, n]) => !apps.length || apps.some((a) => String(n.appName).toLowerCase().includes(a)));
+}
+
+/** Where the message this dial shows is in its list now. Once it is gone, the dial goes on to the one before it. */
+function dialAt(d, id, notes) {
+  const at = notes.findIndex(([noteId]) => `${id}/${noteId}` === d.note);
+  d.index = at >= 0 ? at : Math.min(Math.max(0, d.index - 1), notes.length - 1);
+  d.note = `${id}/${notes[d.index][0]}`;
+  return d.index;
+}
+
+/** Shows the message at this place of its list on the dial. */
+function dialMessage(context, d, id, notes, at) {
+  Object.assign(d, { mode: "message", note: `${id}/${notes[at][0]}`, index: at, touched: Date.now(), overlay: null });
+  renderDial(context);
 }
 
 const popupMs = (settings) => Math.max(3, Number(settings?.popup ?? 10) || 10) * 1000;
@@ -1043,23 +1103,30 @@ function dialCall(d, p) {
 function dialPicture(context, { settings }) {
   const d = dialOf(context, settings);
   const now = Date.now();
-  if (d.overlay && d.overlay.until > now) return d.overlay.uri;
+  if (d.overlay && d.overlay.until > now) {
+    showing(context, "");
+    return d.overlay.uri;
+  }
   dress(settings);
   const hour12 = settings?.clock === "12" ? true : settings?.clock === "24" ? false : undefined;
   const id = resolve(settings);
   const p = id ? phone(id) : null;
   const ringing = dialCall(d, p);
-  if (ringing) return draw.call(ringing.who, blinkOn ? 1 : 0);
+  if (ringing) {
+    showing(context, "call");
+    return draw.call(ringing.who, blinkOn ? 1 : 0);
+  }
   const notes = dialNotes(p, settings);
   const stays = popupMs(settings);
   if (d.mode === "message" && notes.length && now - d.touched < stays) {
-    d.index = Math.min(Math.max(0, d.index), notes.length - 1);
+    showing(context, asShown(id, notes[dialAt(d, id, notes)]));
     // the ring of time left moves in half-second steps
     const left = 1 - (Math.floor((now - d.touched) / 500) * 500) / stays;
     return draw.message(notes[d.index][1], d.index, notes.length, { left, now });
   }
   if (d.mode !== "idle") debug(`dial ${context}: mode ${d.mode} -> idle (${notes.length ? `shown ${Math.round((now - d.touched) / 1000)} s of ${stays / 1000}` : "no messages left"})`);
   d.mode = "idle";
+  showing(context, "");
   // the picture being zoomed or moved: shown as it sits, for a moment after the last turn
   if (d.framing && d.framing.until > now && FACES[d.face] !== "weather") return draw.framing(d.framing.what);
   const waiting = notes.length;
@@ -1126,8 +1193,7 @@ function dialsOnNew(id, noteId) {
     const at = notes.findIndex(([n]) => n === noteId);
     if (at < 0) continue;
     debug(`dial ${context}: a new message takes it (${at + 1} of ${notes.length})`);
-    Object.assign(dialOf(context, settings), { mode: "message", index: at, touched: Date.now(), overlay: null });
-    renderDial(context);
+    dialMessage(context, dialOf(context, settings), id, notes, at);
   }
 }
 
@@ -1158,10 +1224,10 @@ async function dialTurned(context, { settings }, ticks) {
   const notes = dialNotes(p, settings);
   // while the phone rings, turning still does its job below: turning the music down, usually
   if (d.mode === "message" && notes.length && !dialCall(d, p)) {
-    d.index = around(d.index + Math.sign(ticks), notes.length);
-    d.touched = Date.now();
-    return renderDial(context);
+    dialMessage(context, d, id, notes, around(dialAt(d, id, notes) + Math.sign(ticks), notes.length));
+    return broughtByUser(context);
   }
+  broughtByUser(context); // who turns the dial has seen what is on it
   if (FACES[d.face] === "weather" && !dialCall(d, p)) {
     const w = weatherFor(settings);
     if (w.choose) {
@@ -1189,8 +1255,8 @@ async function dialTurned(context, { settings }, ticks) {
       return renderDial(context);
     case "messages":
       if (!notes.length) return dialOverlay(context, () => draw.notice("No messages"));
-      Object.assign(d, { mode: "message", index: notes.length - 1, touched: Date.now() });
-      return renderDial(context);
+      dialMessage(context, d, id, notes, notes.length - 1);
+      return broughtByUser(context);
   }
 }
 
@@ -1252,29 +1318,39 @@ async function dialPressed(context, { settings }) {
     if (ringing) {
       debug(`dial ${context}: press hides the call`);
       d.callHidden = ringing.at; // off this dial; the phone goes on ringing
-      return renderDial(context);
+      renderDial(context);
+      return broughtByUser(context);
     }
     if (d.mode === "message" && notes.length) {
-      const [noteId, note] = notes[Math.min(d.index, notes.length - 1)];
-      debug(`dial ${context}: press dismisses message ${Math.min(d.index, notes.length - 1) + 1} of ${notes.length} (dismissable: ${!!note.dismissable})`);
+      const at = dialAt(d, id, notes);
+      const [noteId, note] = notes[at];
+      if (!wasSeen(context, asShown(id, notes[at]))) {
+        // it has only just come, or something covers it: it shows now, and the next press is for it
+        debug(`dial ${context}: press dismisses nothing: the message changed by itself just before`);
+        return dialMessage(context, d, id, notes, at);
+      }
+      debug(`dial ${context}: press dismisses message ${at + 1} of ${notes.length} (dismissable: ${!!note.dismissable})`);
       if (!note.dismissable) return dialOverlay(context, () => draw.notice("The phone keeps this one"));
-      await call(`${devicePath(id, "notifications")}/${noteId}`, `${IFACE}.notifications.notification`, "dismiss");
-      phone(id).notes.delete(noteId);
+      const next = notes[at - 1] ?? notes[at + 1];
+      await dismiss(id, noteId);
       d.touched = Date.now();
-      d.index = Math.max(0, d.index - 1);
-      return renderAll();
+      renderAll();
+      return broughtByUser(context, next ? asShown(id, next) : "");
     }
+    // the last message, or a call, went by itself as the dial was pressed: the press was for that, not for the face
+    const late = !wasSeen(context, "");
     // a place to pick comes first: there is no weather to show until then
-    if (FACES[d.face] === "weather" && weatherFor(settings).choose) {
+    if (!late && FACES[d.face] === "weather" && weatherFor(settings).choose) {
       debug(`dial ${context}: press picks a place`);
       return void weatherPress(context, d, settings);
     }
     // messages waiting: a press shows them, newest first
     if (notes.length) {
       debug(`dial ${context}: press shows the messages (${notes.length})`);
-      Object.assign(d, { mode: "message", index: notes.length - 1, touched: Date.now() });
-      return renderDial(context);
+      dialMessage(context, d, id, notes, notes.length - 1);
+      return broughtByUser(context);
     }
+    if (late) return void debug(`dial ${context}: press does nothing: what it was for went just before`);
     if (FACES[d.face] === "weather" && weatherPress(context, d, settings)) return void debug(`dial ${context}: press handled by the weather face`);
     debug(`dial ${context}: press does its own job (${String(settings?.press ?? "face").slice(0, 20)})`);
     switch (settings?.press ?? "face") {
