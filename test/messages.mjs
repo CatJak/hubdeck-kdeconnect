@@ -49,6 +49,122 @@ async function stays(b, context, want, ms) {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) assert.ok(b.words(context).includes(want), `${context} shows ${JSON.stringify(b.words(context))}, not ${JSON.stringify(want)}`);
 }
 
+// ---------- a notification that changes ----------
+
+test("a changed notification takes the dial, though releases only say it on the notification itself", {}, async (b) => {
+  b.put("dial", "dial", DIAL);
+  b.put("key", "notifications");
+  b.phone("notify 1 Messages Mum|Dinner on Sunday?");
+  await b.shows("dial", "Dinner on Sunday?");
+  b.phone("notify 2 Files Report.pdf|Received");
+  await b.shows("dial", "Received");
+  b.phone("update 1 Messages Mum|Or on Saturday?");
+  await b.shows("dial", "Or on Saturday?");
+  assert.equal(at(b), "2/2", "the changed one counts as the newest");
+  assert.match(b.words("dial"), /Messages · now/);
+  await b.title("key", "2\nMessages: Mum");
+  // the master says a change twice: read once, shown once
+  b.turn("dial", 1);
+  await b.shows("dial", "Received");
+  const before = reads(b, "1");
+  b.phone("updated 1 Messages Mum|At eight then");
+  await b.shows("dial", "At eight then");
+  await sleep(400);
+  assert.equal(reads(b, "1"), before + 1, "read once");
+});
+
+// ---------- the phone coming back ----------
+
+test("after a reconnect the old messages come back quietly, with no age", {}, async (b) => {
+  b.put("dial", "dial", DIAL);
+  b.put("key", "notifications");
+  b.phone("notify 6 Messages Mum|Dinner?");
+  b.phone("notify 7 WhatsApp Ola|See you");
+  await b.shows("dial", "See you");
+  b.phone("leave");
+  await b.title("key", "Phone\noffline");
+  await b.shows("dial", "Not connected");
+  b.phone("return");
+  await b.title("key", "2\nWhatsApp: Ola");
+  await b.shows("dial", "2 new");
+  await stays(b, "dial", FACE, 600);
+  b.press("dial");
+  await b.shows("dial", "WhatsApp");
+  assert.doesNotMatch(b.words("dial"), /now/);
+  // and what comes after that is new
+  b.phone("notify 3 Messages Mum|Are you there?");
+  await b.shows("dial", "Messages · now");
+});
+
+test("an old message can't pass for a new one with its number, after a reconnect or the daemon's restart", {}, async (b) => {
+  b.put("key", "notifications");
+  b.phone("notify 1 Messages Old");
+  await b.title("key", "1\nMessages: Old");
+  b.phone("leave");
+  await b.title("key", "Phone\noffline");
+  b.phone("quiet 1 Messages New"); // there, but its signal was missed
+  b.phone("reachable 1");
+  await b.title("key", "1\nMessages: New");
+  await b.stopDaemon();
+  await b.startDaemon();
+  b.phone("quiet 1 Messages Newer");
+  b.phone("storm 1");
+  await b.title("key", "1\nMessages: Newer");
+});
+
+// ---------- the list ----------
+
+const waiting = (b) => ["quiet 10 App Ten", "quiet 9 App Nine", "quiet 11 App Eleven", "quiet 2 App Two"].forEach((line) => b.phone(line));
+test("at the start the newest is the one posted last, in whatever order the phone's list comes", { before: waiting }, async (b) => {
+  b.put("key", "notifications");
+  b.put("dial", "dial", { ...DIAL, turn: "messages" });
+  await b.title("key", "4\nApp: Eleven");
+  b.turn("dial", 1);
+  await b.shows("dial", "Eleven");
+  for (const next of ["Ten", "Nine", "Two"]) {
+    b.turn("dial", -1);
+    await b.shows("dial", next);
+  }
+});
+
+test("a message that comes while the list is fetched is kept", { bin: { busctl: slowly("activeNotifications", 0.8) } }, async (b) => {
+  b.put("key", "notifications");
+  b.phone("notify 1 Messages Ann");
+  await b.title("key", "1\nMessages: Ann");
+  slow(b);
+  b.phone("storm 1"); // something changed: the plugin asks for the list
+  await until(() => b.read("late").includes("activeNotifications"), "the list to be on its way");
+  b.phone("notify 2 Messages Bob");
+  await b.title("key", "2\nMessages: Bob");
+  const end = Date.now() + 1200;
+  while (Date.now() < end) {
+    assert.equal(b.titles.key, "2\nMessages: Bob");
+    await sleep(20);
+  }
+});
+
+test("a message cleared while it is read doesn't come back", { bin: { busctl: slowly("notifications/1", 0.6) } }, async (b) => {
+  b.put("key", "notifications");
+  b.put("dial", "dial", DIAL);
+  b.phone("notify 1 Messages Ann|one");
+  b.phone("notify 2 Messages Bob|two");
+  await b.title("key", "2\nMessages: Bob");
+  slow(b);
+  b.phone("update 1 Messages Ann|new words");
+  await until(() => b.read("late").includes("notifications/1"), "it to be read");
+  b.phone("unnotify 1");
+  await b.title("key", "1\nMessages: Bob");
+  await sleep(1000);
+  assert.equal(b.titles.key, "1\nMessages: Bob");
+  assert.match(b.words("dial"), /two/);
+  // cleared before it was read at all
+  b.phone("notify 3 Messages Cid|three");
+  b.phone("unnotify 3");
+  await sleep(400);
+  assert.equal(b.titles.key, "1\nMessages: Bob");
+  assert.deepEqual(b.logs.filter((l) => /notification \d/.test(l)), [], "and nothing to complain of");
+});
+
 // ---------- words ----------
 
 test("a message of any length costs the same to draw, and reads as it did", {}, async (b) => {

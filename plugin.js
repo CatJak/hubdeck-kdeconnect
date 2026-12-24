@@ -232,6 +232,7 @@ async function lookAtPhones() {
       phones = new Map();
     }
   }
+  for (const id of known.keys()) if (!phones.has(id)) forgetPhone(id);
   awayCheck();
   // when the first question went without an answer, the others would too: what is known stays
   if (answered) answered = !(await Promise.all([...phones.keys()].map(loadPhone))).includes(false);
@@ -284,31 +285,55 @@ function loadBattery(id) {
   });
 }
 
-/** `fresh`: it arrived just now, so its age is known. */
-async function loadNote(id, noteId, fresh = false) {
-  try {
-    const p = await props(`${devicePath(id, "notifications")}/${noteId}`, `${IFACE}.notifications.notification`, "appName", "title", "text", "dismissable");
-    const notes = phone(id).notes;
-    const old = notes.get(noteId);
-    notes.delete(noteId); // re-inserted last: the newest is last
-    notes.set(noteId, { ...p, at: old ? old.at : fresh ? Date.now() : null });
-  } catch (e) {
-    logOnce(`notification ${noteId}: ${e.message}`);
-    phone(id).notes.delete(noteId);
-  }
-}
-
-/** "id/noteId" -> { timer, posted }: notifications that changed and are read in a moment. */
-const noteReads = new Map();
 /**
- * Changed notifications are read one at a time, in the order they were announced: two read at
- * once can be answered the other way round, and the one answered last would pass for the newest.
+ * What is read of the notifications is read one thing at a time, in the order it was announced: two
+ * read at once can be answered the other way round, and the one answered last would pass for the
+ * newest; and a list fetched meanwhile would lack the one that has just come.
  */
 let noteQueue = Promise.resolve();
+function inTurn(job) {
+  const done = noteQueue.then(job);
+  noteQueue = done.catch(() => {});
+  return done;
+}
+
+/** "id/noteId" -> { posted }: notifications that were announced and are read in a moment. */
+const noteReads = new Map();
+/** "id/noteId" of the one being read now; "" once it was taken back: an answer already on its way must not bring it back. */
+let reading = "";
+
+/**
+ * Reads a notification. `said`: "posted" or "updated" when it was announced just now, "" when it
+ * was found in the phone's list. True when the dials are to show it: it is new, or its words are
+ * and the phone lets it be dismissed (a copy's progress can't be).
+ * Never when it is `silent`. The phone's app (NotificationsPlugin.kt) marks so all it sends again
+ * when it connects, however old; all that comes while the phone is unlocked, if it is set to alert
+ * only when locked; and the changes of a notification that asks to alert once, but for chats. When
+ * a silent one came can't be told, so it has no age.
+ */
+async function loadNote(id, noteId, said = "") {
+  const { notes } = phone(id);
+  reading = `${id}/${noteId}`;
+  let p = null;
+  try {
+    p = await props(`${devicePath(id, "notifications")}/${noteId}`, `${IFACE}.notifications.notification`, "appName", "title", "text", "dismissable", "silent");
+  } catch (e) {
+    if (reading) logOnce(`notification ${noteId}: ${e.message}`);
+  }
+  if (!reading) return false;
+  reading = "";
+  const old = notes.get(noteId);
+  const news = said === "posted" || (said === "updated" && (old?.title !== p?.title || old?.text !== p?.text));
+  if (!p || news || !old) notes.delete(noteId); // re-inserted last: the newest is last
+  if (!p) return false;
+  notes.set(noteId, { ...p, at: !news ? (old?.at ?? null) : p.silent ? null : Date.now() });
+  return news && !p.silent && (said === "posted" || p.dismissable);
+}
 
 /**
  * A notification was posted or updated. An app that updates one many times a second (a download's
- * progress) is read once it pauses, or a few times a second at most, not once per update.
+ * progress) is read once it pauses, or a few times a second at most, not once per update. KDE
+ * Connect's master announces an update twice, which is read once too.
  */
 function noteChanged(id, noteId, posted) {
   const key = `${id}/${noteId}`;
@@ -319,23 +344,55 @@ function noteChanged(id, noteId, posted) {
   }
   const read = { posted };
   noteReads.set(key, read);
-  setTimeout(async () => {
+  const job = async () => {
+    if (noteReads.get(key) !== read) return; // taken back meanwhile
     noteReads.delete(key);
-    await (noteQueue = noteQueue.then(() => loadNote(id, noteId, read.posted)));
+    if (await loadNote(id, noteId, read.posted ? "posted" : "updated")) dialsOnNew(id, noteId);
     renderAll();
-    if (read.posted && phone(id).notes.has(noteId)) dialsOnNew(id, noteId);
-  }, 150);
+  };
+  setTimeout(() => inTurn(job), 150);
 }
 
-async function loadNotes(id) {
+/** Drops a notification that is gone, or all of a phone's, and what is still to be read of it. */
+function dropNotes(id, noteId = "") {
+  const gone = (key) => (noteId ? key === `${id}/${noteId}` : key.startsWith(`${id}/`));
+  if (noteId) phone(id).notes.delete(noteId);
+  else phone(id).notes.clear();
+  for (const key of noteReads.keys()) if (gone(key)) noteReads.delete(key);
+  if (gone(reading)) reading = "";
+}
+
+/**
+ * The phone left, or the daemon went: its notifications go with no word, and their numbers start
+ * from 1 again when it is back.
+ */
+function forgetPhone(id) {
+  dropNotes(id);
+}
+
+/** The notifications are numbered as they are posted (newId() in notificationsplugin.cpp), but the list has them in no order. */
+const postedOrder = new Intl.Collator("en", { numeric: true }).compare;
+
+/** id -> the reading of its list that waits for its turn: asked for again meanwhile, it is still done once. */
+const listReads = new Map();
+/** Makes the phone's notifications here what its list says. True when the list could be read. */
+function loadNotes(id) {
+  if (!listReads.has(id)) listReads.set(id, inTurn(() => readList(id)));
+  return listReads.get(id);
+}
+
+async function readList(id) {
+  listReads.delete(id);
+  const { notes } = phone(id);
   try {
     const [ids] = await call(devicePath(id, "notifications"), `${IFACE}.notifications`, "activeNotifications");
-    const notes = phone(id).notes;
     for (const n of [...notes.keys()]) if (!ids.includes(n)) notes.delete(n);
-    for (const n of ids) if (!notes.has(n)) await loadNote(id, n);
+    for (const n of ids.sort(postedOrder)) if (!notes.has(n)) await loadNote(id, n);
+    return true;
   } catch (e) {
     logOnce(`notifications of ${phones.get(id) ?? id}: ${e.message}`);
-    phone(id).notes.clear();
+    notes.clear();
+    return false;
   }
 }
 
@@ -419,8 +476,12 @@ function onBusMessage(m) {
     return;
   }
   if (m.type !== "signal") return;
-  if (m.member === "NameOwnerChanged") return void refreshPhones();
+  if (m.member === "NameOwnerChanged") {
+    for (const each of known.keys()) forgetPhone(each);
+    return void refreshPhones();
+  }
   const [, id, plugin, noteId] = (m.path ?? "").match(/^\/modules\/kdeconnect\/devices\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+))?$/) ?? [];
+  if (id && m.member === "reachableChanged" && data[0] === false) forgetPhone(id); // even if it is back before it is looked for
   switch (m.member) {
     case "deviceListChanged":
     case "deviceVisibilityChanged":
@@ -453,14 +514,17 @@ function onBusMessage(m) {
       phone(id).missed.push(who);
       dialsOnMissed(id, who);
     }
-  } else if (plugin === "notifications" && !noteId) {
-    const notes = phone(id).notes;
+  } else if (plugin === "notifications" && noteId) {
+    // all that releases say of a notification that changed
+    if (m.member === "ready") noteChanged(id, noteId, false);
+    return;
+  } else if (plugin === "notifications") {
     if (m.member === "notificationPosted" || m.member === "notificationUpdated") {
       if (typeof data[0] === "string") noteChanged(id, data[0], m.member === "notificationPosted");
       return;
     }
-    if (m.member === "notificationRemoved") notes.delete(data[0]);
-    if (m.member === "allNotificationsRemoved") notes.clear();
+    if (m.member === "notificationRemoved" && data[0]) dropNotes(id, data[0]);
+    if (m.member === "allNotificationsRemoved") dropNotes(id);
   } else {
     return;
   }
@@ -1053,7 +1117,7 @@ function* dialsOf(id) {
   for (const [context, control] of controls) if (control.action === "dial" && resolve(control.settings) === id) yield [context, control];
 }
 
-/** A new notification arrived: dials that show its app switch to it. */
+/** A new notification arrived, or one with new words: dials that show its app switch to it. */
 function dialsOnNew(id, noteId) {
   for (const [context, { settings }] of dialsOf(id)) {
     const notes = dialNotes(phone(id), settings);
