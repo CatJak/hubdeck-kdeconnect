@@ -104,8 +104,9 @@ function run(program, args, timeout = 8000) {
       if (!err) return resolve(stdout);
       // never err.message: it has the whole command in it, a text and the number it goes to too
       const why = err.killed ? `no answer in ${timeout / 1000} s` : err.code === "ENOENT" ? "not installed" : `ended with ${err.code ?? err.signal}`;
-      // `late`: it had no answer in time; `code`: "ENOENT" when there is no such program, else its exit code
-      reject(Object.assign(new Error(stderr.trim() || `${program}: ${why}`), { late: err.killed, code: err.code }));
+      // `late`: it had no answer in time; `unheard`: that, or it could not be run at all: either
+      // says nothing about what was asked; `code`: "ENOENT" when there is no such program, else its exit code
+      reject(Object.assign(new Error(stderr.trim() || `${program}: ${why}`), { late: err.killed, unheard: err.killed || typeof err.code === "string", code: err.code }));
     });
   });
 }
@@ -136,7 +137,7 @@ async function ownerNow() {
   try {
     return (await askBus("GetNameOwner", "s", SERVICE))[0];
   } catch (e) {
-    return e.late || typeof e.code !== "number" ? null : "";
+    return typeof e.code === "number" ? "" : null; // the bus answered that nobody has the name
   }
 }
 
@@ -233,8 +234,8 @@ async function lookAtPhones() {
     }
   }
   awayCheck();
-  const loaded = await Promise.all([...phones.keys()].map(loadPhone));
-  if (daemonUp && loaded.includes(false)) answered = false;
+  // when the first question went without an answer, the others would too: what is known stays
+  if (answered) answered = !(await Promise.all([...phones.keys()].map(loadPhone))).includes(false);
   renderAll();
   unanswered = answered || !running ? 0 : unanswered + 1;
   // its start is announced: no need to look for it often
@@ -264,7 +265,7 @@ async function load(id, what, read) {
   try {
     take(id, what, asking, await read());
   } catch (e) {
-    if (e.late) return false;
+    if (e.unheard) return false;
     take(id, what, asking, null);
   }
   return true;

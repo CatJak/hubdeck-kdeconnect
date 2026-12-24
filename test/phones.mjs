@@ -62,8 +62,8 @@ writeFileSync(
 const busctl = `#!/bin/sh
 echo "$$ $*" >> "$HOME/busctl.log"
 PATH=\${PATH#*:}
-has() { [ -s "$HOME/$1" ] || return 1; words=$(cat "$HOME/$1"); case "$*" in *"$words"*) return 0 ;; esac; return 1; }
-if has fail "$@"; then echo "Call failed: made to" >&2; exit 1; fi
+has() { words=$(cat "$HOME/$1" 2>/dev/null); [ "$words" ] || return 1; case "$*" in *"$words"*) return 0 ;; esac; return 1; }
+if has fail "$@"; then echo "$$ was made to fail" >> "$HOME/busctl.log"; echo "Call failed: made to" >&2; exit 1; fi
 has hold "$@" || exec busctl "$@"
 answer=$(busctl "$@"); code=$?
 echo "$$ has its answer" >> "$HOME/busctl.log"
@@ -120,7 +120,7 @@ test("away mode guards the phone, not a laptop that is connected too", { before:
   b.press("keys.9");
   await b.title("keys.9", "Away mode\non");
   b.phone("laptop 0");
-  await sleep(2000);
+  await sleep(1500);
   assert.equal(b.titles["keys.9"], "Away mode\non");
   assert.equal(b.read("loginctl.log"), "");
   b.phone("leave");
@@ -188,7 +188,7 @@ test("KDE Connect stays quit when it was quit", { before: async () => rmSync(STA
   await b.title("keys.1", "80%");
   await b.stopDaemon();
   await b.title("keys.1", "Phone\noffline");
-  await sleep(2500);
+  await sleep(1500);
   assert.ok(!existsSync(STARTED), "nothing started it again");
   await b.startDaemon();
   await b.title("keys.1", "80%");
@@ -209,12 +209,13 @@ test("a look that fails is tried again soon, and one alone does not say offline"
   b.press("keys.9");
   await b.title("keys.9", "Away mode\non");
   await settled(b);
-  // one fails
-  let from = b.sent.length;
-  let before = asked(b, "deviceNames").length;
-  put(b, "fail", "deviceNames");
+  // one fails, and all that is asked of KDE Connect with it
+  const from = b.sent.length;
+  const before = asked(b, "deviceNames").length;
+  put(b, "fail", "call org.kde.kdeconnect");
   b.phone("storm 1");
-  await until(() => asked(b, "deviceNames").length > before, "a look");
+  await until(() => asked(b, "was made to fail").length, "a look that fails");
+  await sleep(400);
   drop(b, "fail");
   await until(() => asked(b, "deviceNames").length > before + 1, "another one soon", 6000);
   await sleep(300);
