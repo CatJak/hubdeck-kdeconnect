@@ -292,6 +292,8 @@ test("an action run on no control does its work and leaves nothing behind", { en
     b.tell({ ...RING, context });
     b.tell({ ...RING, event: "keyUp", context });
     await until(() => b.calls("ring").length === i, `press ${i}`);
+    // the phone has it before the plugin has the phone's answer: the press is over only then
+    await until(() => b.logs.filter((l) => l.includes(`dial ${context}: press done`)).length === i, `the end of press ${i}`);
   }
   b.tell({ event: "dialRotate", action: "dial", context: "run.p-main/dial", settings: {}, ticks: 2 });
   await until(() => b.read("volume").trim() === "0.44", "the turn");
