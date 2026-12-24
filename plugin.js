@@ -745,6 +745,14 @@ const dials = new Map();
 /** context -> the picture last sent */
 const dialShown = new Map();
 
+/**
+ * True for a control whose picture is seen: HubDeck draws those of the keys and of a dial (`dial`,
+ * `dial.1`) that is on screen. A knob, a hold or a double press (`dial:hold`) and an action it runs
+ * on no control have none. Their presses and turns do their work at once: messages and a call that
+ * nobody sees there don't take them.
+ */
+const seen = (context) => controls.has(context) && /^([^/]+\/)?(dial|keys)(\.\d+)?$/.test(context);
+
 function dialOf(context, settings) {
   if (!dials.has(context)) {
     const face = FACES.indexOf(settings?.face ?? "clock");
@@ -812,6 +820,11 @@ function dialPicture(context, { settings }) {
 function renderDial(context) {
   const control = controls.get(context);
   if (!control) return;
+  if (!seen(context)) {
+    // the weather is kept at hand all the same, for a press that opens the forecast
+    if (FACES[dialOf(context, control.settings).face] === "weather") weatherFor(control.settings);
+    return;
+  }
   drawing(context, () => {
     const uri = dialPicture(context, control);
     if (dialShown.get(context) === uri) return;
@@ -827,7 +840,7 @@ function renderDial(context) {
  */
 function dialOverlay(context, picture, ms = 1500) {
   const d = dials.get(context);
-  if (!d) return;
+  if (!d || !seen(context)) return;
   drawing(context, () => {
     dress(controls.get(context)?.settings);
     d.overlay = { uri: picture(), until: Date.now() + ms };
@@ -875,7 +888,7 @@ async function dialTurned(context, { settings }, ticks) {
   const d = dialOf(context, settings);
   dress(settings);
   const id = resolve(settings);
-  const p = id ? phone(id) : null;
+  const p = id && seen(context) ? phone(id) : null;
   const notes = dialNotes(p, settings);
   // while the phone rings, turning still does its job below: turning the music down, usually
   if (d.mode === "message" && notes.length && !dialCall(d, p)) {
@@ -916,6 +929,7 @@ async function dialTurned(context, { settings }, ticks) {
 }
 
 function nextFace(context, d) {
+  if (!seen(context)) return; // its turns would do another face's job from then on, and nobody could tell why
   d.face = (d.face + 1) % FACES.length;
   d.view = { hour: 0, mode: 0 };
   renderDial(context);
@@ -965,7 +979,7 @@ async function dialPressed(context, { settings }) {
   const d = dialOf(context, settings);
   dress(settings);
   const id = resolve(settings);
-  const p = id ? phone(id) : null;
+  const p = id && seen(context) ? phone(id) : null;
   const notes = dialNotes(p, settings);
   try {
     const ringing = dialCall(d, p);
@@ -1806,6 +1820,51 @@ ws.onopen = () => {
 /** Dials whose press came as a keyDown and whose keyUp is still to come. */
 const dialDown = new Set();
 
+/**
+ * What a press or a turn is for: the action and its settings come with it. A control that is not
+ * on screen is not kept: HubDeck runs an action on no control (`run`, since 0.2.9), and nobody
+ * would say when that is over.
+ */
+function heard(m) {
+  const control = { action: m.action, settings: m.settings ?? {} };
+  if (controls.has(m.context)) controls.set(m.context, control);
+  return control;
+}
+
+/** Does a dial's press or turn, and keeps nothing of a dial that is not on screen. */
+function onDial(what, context, work) {
+  go(`the dial's ${what}`, work).then(() => controls.has(context) || dials.delete(context));
+}
+
+function pressed(context, control) {
+  if (control.action === "dial") onDial("press", context, () => dialPress(context, control));
+  else go(control.action, () => press(context, control));
+}
+
+/**
+ * With HubDeck's "Swap turning and turning while pressed", a plain turn comes as a keyDown, the
+ * turn right after it (30 ms later at most: its engine/plugins.rs) and a keyUp once the turning
+ * has stopped. So the press of a control that turns is held back until a turn could have come, or
+ * the keyUp has: a real one comes with both at once then. context -> { timer, control }
+ */
+const heldBack = new Map();
+const TURN_FOLLOWS_WITHIN = 50;
+
+function holdBack(context, control) {
+  endHold(context, true);
+  heldBack.set(context, { control, timer: setTimeout(() => endHold(context, true), TURN_FOLLOWS_WITHIN) });
+}
+
+/** `press`: it was one. Otherwise it was the beginning of a turn, and is dropped. */
+function endHold(context, press) {
+  const held = heldBack.get(context);
+  if (!held) return;
+  clearTimeout(held.timer);
+  heldBack.delete(context);
+  if (press) pressed(context, held.control);
+  else debug(`${held.control.action} ${context}: the press was the beginning of a turn (HubDeck's swap setting): no press`);
+}
+
 ws.onmessage = ({ data }) => {
   let m;
   try {
@@ -1838,40 +1897,40 @@ ws.onmessage = ({ data }) => {
     case "willDisappear":
       controls.delete(m.context);
       disarm(m.context);
-      dialDown.delete(m.context);
       shown.delete(m.context);
       dialShown.delete(m.context);
       break;
     case "keyDown": {
-      const control = { action: m.action, settings: m.settings ?? {} };
-      controls.set(m.context, control);
-      if (m.action === "dial") {
-        dialDown.add(m.context);
-        dialPress(m.context, control);
-      } else press(m.context, control);
+      const control = heard(m);
+      if (m.action === "dial" && controls.has(m.context)) dialDown.add(m.context);
+      const turns = ["dial", "media"].includes(m.action) && !/(^|\/)keys\./.test(m.context);
+      if (turns) holdBack(m.context, control);
+      else pressed(m.context, control);
       break;
     }
     case "keyUp": {
+      endHold(m.context, true);
       if (m.action !== "dial") break;
       // the release of a press that was done at its keyDown
       if (dialDown.delete(m.context)) break;
+      // HubDeck (from 0.2.7) tells what was pressed that it was let go, also when its control has
+      // left the screen meanwhile: nothing to do, and nothing to draw there any more
+      if (!controls.has(m.context)) break;
       // A keyUp with no keyDown before it: HubDeck (0.2.5) sends a press this way when the control
       // also has a hold or a double press bound. It is the press, every time: quick presses in
       // a row all count (leaving out a close second one made them count now and then).
       debug(`dial ${m.context}: keyUp without keyDown: taken as the press`);
-      const control = { action: m.action, settings: m.settings ?? {} };
-      controls.set(m.context, control);
-      dialPress(m.context, control);
+      pressed(m.context, heard(m));
       break;
     }
     case "dialRotate": {
-      const control = { action: m.action, settings: m.settings ?? {} };
-      controls.set(m.context, control);
-      if (m.action === "dial") dialTurn(m.context, control, m.ticks);
+      endHold(m.context, false);
+      const control = heard(m);
+      if (m.action === "dial") onDial("turn", m.context, () => dialTurn(m.context, control, m.ticks));
       else if (m.action === "media") {
         const id = resolve(control.settings);
         if (!id) break;
-        mediaTurn(m.context, id, control.settings, m.ticks).catch((e) => log(`media: ${e.message}`));
+        mediaTurn(m.context, id, control.settings, m.ticks).catch((e) => logOnce(`media: ${e.message}`));
       }
       break;
     }
