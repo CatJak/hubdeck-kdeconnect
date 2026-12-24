@@ -128,7 +128,7 @@ const devicePath = (id, plugin = "") => `${ROOT}/devices/${id}${plugin ? "/" + p
 
 // ---------- what we know about the phones ----------
 
-/** id -> name of the paired phones that are connected now. */
+/** id -> name of the paired phones that are connected now, the one a blank setting means first. */
 let phones = new Map();
 /** id -> { battery, ringing, missed, notes } */
 const known = new Map();
@@ -148,6 +148,20 @@ function resolve(settings) {
   return null;
 }
 
+/** id -> what KDE Connect says the device is: "phone", "tablet", "laptop"... Asked once, when there are several to choose from. */
+const kinds = new Map();
+
+/** The devices as `phones` keeps them: phones first, then tablets, then what else there is (a paired laptop), each by id. */
+async function inOrder(names) {
+  const ids = Object.keys(names);
+  if (ids.length > 1) {
+    const ask = async (id) => kinds.set(id, (await call(devicePath(id), "org.freedesktop.DBus.Properties", "Get", "ss", IFACE, "type"))[0].data);
+    await Promise.allSettled(ids.filter((id) => !kinds.has(id)).map(ask)); // one that can't be read comes with the rest
+  }
+  const rank = (id) => ({ phone: 0, tablet: 1 })[kinds.get(id)] ?? 2;
+  return new Map(Object.entries(names).sort(([a], [b]) => rank(a) - rank(b) || (a < b ? -1 : 1)));
+}
+
 let firstLook = true;
 
 async function refreshPhones() {
@@ -156,7 +170,7 @@ async function refreshPhones() {
   firstLook = false;
   try {
     const [names] = await call(ROOT, "org.kde.kdeconnect.daemon", "deviceNames", "bb", true, true);
-    phones = new Map(Object.entries(names ?? {}));
+    phones = await inOrder(names ?? {});
     daemonUp = true;
     daemonOwner = (await ownerNow()) ?? daemonOwner;
   } catch (e) {
@@ -300,6 +314,10 @@ function onBusMessage(m) {
     case "reachableChanged":
     case "pairStateChanged":
     case "pluginsChanged":
+    case "nameChanged":
+      return void refreshPhones();
+    case "typeChanged":
+      kinds.delete(id);
       return void refreshPhones();
   }
   if (!id) return;
