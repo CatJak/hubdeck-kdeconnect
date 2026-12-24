@@ -275,6 +275,8 @@ test("a release that comes after the control left is no press and brings nothing
 test("a release alone is a press on a dial that is there (HubDeck 0.2.5 with a hold bound)", {}, async (b) => {
   b.put("dial", "dial", { press: "ring" });
   await b.shows("dial", ":");
+  b.put("keys.1", "battery");
+  await b.title("keys.1", "80%"); // the phone is there to be rung
   b.event("keyUp", "dial");
   await until(() => b.calls("ring").length === 1, "the press");
   b.press("dial");

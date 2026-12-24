@@ -145,7 +145,7 @@ const devicePath = (id, plugin = "") => `${ROOT}/devices/${id}${plugin ? "/" + p
 
 // ---------- what we know about the phones ----------
 
-/** id -> name of the paired phones that are connected now, the one a blank setting means first. */
+/** id -> name of the paired phones that are connected now, phones first (see inOrder). */
 let phones = new Map();
 /** id -> { battery, ringing, missed, notes } */
 const known = new Map();
@@ -157,24 +157,23 @@ function phone(id) {
   return known.get(id);
 }
 
-/** The phone a control means: by name or id, or the first connected one when blank. */
+/** The phone a control means: by name or id, or the first connected one when blank. A computer paired as well is meant only by its name. */
 function resolve(settings) {
   const wanted = String(settings?.phone ?? "").trim().toLowerCase();
-  if (!wanted) return phones.keys().next().value ?? null;
+  if (!wanted) return [...phones.keys()].find((id) => !COMPUTERS.includes(kinds.get(id))) ?? null;
   for (const [id, name] of phones) if (name.toLowerCase() === wanted || id.toLowerCase() === wanted) return id;
   return null;
 }
 
-/** id -> what KDE Connect says the device is: "phone", "tablet", "laptop"... Asked once, when there are several to choose from. */
+/** id -> what KDE Connect says the device is: "phone", "tablet", "laptop"... Asked once. */
 const kinds = new Map();
+/** What is no phone, though KDE Connect may be paired with it. One whose kind can't be read may be a phone. */
+const COMPUTERS = ["laptop", "desktop", "tv"];
 
 /** The devices as `phones` keeps them: phones first, then tablets, then what else there is (a paired laptop), each by id. */
 async function inOrder(names) {
-  const ids = Object.keys(names);
-  if (ids.length > 1) {
-    const ask = async (id) => kinds.set(id, (await call(devicePath(id), "org.freedesktop.DBus.Properties", "Get", "ss", IFACE, "type"))[0].data);
-    await Promise.allSettled(ids.filter((id) => !kinds.has(id)).map(ask)); // one that can't be read comes with the rest
-  }
+  const ask = async (id) => kinds.set(id, (await call(devicePath(id), "org.freedesktop.DBus.Properties", "Get", "ss", IFACE, "type"))[0].data);
+  await Promise.allSettled(Object.keys(names).filter((id) => !kinds.has(id)).map(ask)); // one that can't be read comes with the rest
   const rank = (id) => ({ phone: 0, tablet: 1 })[kinds.get(id)] ?? 2;
   return new Map(Object.entries(names).sort(([a], [b]) => rank(a) - rank(b) || (a < b ? -1 : 1)));
 }

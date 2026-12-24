@@ -127,6 +127,18 @@ test("away mode guards the phone, not a laptop that is connected too", { before:
   await b.title("keys.9", "Away");
 });
 
+test("a laptop alone is no phone: a blank setting says so, and only its name means it", { before: async (b) => (await withLaptop(b), b.phone("reachable 0")) }, async (b) => {
+  b.put("keys.1", "battery");
+  b.put("keys.2", "battery", { phone: "thinkpad" });
+  b.put("keys.3", "away");
+  await b.title("keys.2", "Battery\nunknown");
+  assert.equal(b.titles["keys.1"], "Phone\noffline");
+  b.press("keys.3");
+  await b.title("keys.3", "No phone\nconnected");
+  b.phone("reachable 1");
+  await b.title("keys.1", "80%");
+});
+
 test("when what the devices are can't be read, the first one is taken, as ever", { before: async (b) => (await withLaptop(b), put(b, "fail", "device type")), bin: { busctl } }, async (b) => {
   b.put("keys.1", "battery");
   await b.title("keys.1", "Battery\nunknown");
@@ -444,9 +456,9 @@ test("a remembered file is replaced as a whole, never written over, and a damage
   await awayOn(b, {}); // off at first: the damaged file was left alone
   b.put("dial", "dial", { face: "weather", place: "Warsaw" });
   await b.shows("dial", "Warsaw");
-  b.put("knobs.1", "dial", { picture: join(damaged, "pixel.png"), adjust: "zoom" });
-  await until(() => b.images["knobs.1"]?.includes("<image"), "the picture");
-  b.turn("knobs.1", 4);
+  b.put("dial.1", "dial", { picture: join(damaged, "pixel.png"), adjust: "zoom" });
+  await until(() => b.images["dial.1"]?.includes("<image"), "the picture");
+  b.turn("dial.1", 4);
   for (const [name, has] of [["away", "phoneId"], ["places", "warsaw"], ["pictures", join(damaged, "pixel.png")]]) {
     await until(() => b.read(`${name}.json`).startsWith("{\n") && has in JSON.parse(b.read(`${name}.json`)), `${name}.json to be written`);
     assert.equal(b.read(`${name}.old`), '{ "half": {"', `${name}.json was written over in place`);
