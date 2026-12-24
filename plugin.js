@@ -446,7 +446,8 @@ async function press(context, { action, settings }) {
         return notice(context, "Ringing…");
       case "clipboard":
         await call(devicePath(id, "clipboard"), `${IFACE}.clipboard`, "sendClipboard");
-        return notice(context, "Sent");
+        // KDE Connect gives an Android phone no copied picture or file, and doesn't say so
+        return notice(context, "Sent\n(text only)");
       case "battery":
         await loadBattery(id);
         return render(context);
