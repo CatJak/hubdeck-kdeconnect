@@ -26,6 +26,7 @@ Reads commands on stdin to fake phone events:
   lost <0|1>                         the phone drops out of reach or is back, and nothing says so
   hushed <id> <app> <title>          a notification marked silent, as its later changes then are
   chat <id> <app> <title>|<html>     a chat, whose text is HTML; "\\n" in it is a line break
+  hushedchat <id> <app> <title>|...  the same, marked silent, as its later changes then are
   caller <words>                     a call as KDE Connect tells it when the phone gives no number:
                                      the same words for the number and the name
   closepopup <number>                the daemon closes a desktop popup that is not a call's
@@ -498,8 +499,8 @@ async def main():
                 state["phone_volume"] = int(volume)
             case ["lost", gone]:
                 state["reachable"] = gone != "1"
-            case ["hushed" | "chat" as kind, nid, app, title]:
-                add_note(Note(nid, app, title.replace("\\n", "\n"), silent=kind == "hushed", chat=kind == "chat"))
+            case ["hushed" | "chat" | "hushedchat" as kind, nid, app, title]:
+                add_note(Note(nid, app, title.replace("\\n", "\n"), silent=kind.startswith("hushed"), chat=kind.endswith("chat")))
                 ifaces["notes"].notificationPosted(nid)
             case ["caller", *words]:
                 who = " ".join(words)

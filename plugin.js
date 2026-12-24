@@ -102,14 +102,19 @@ const steady = () => performance.now();
 
 function run(program, args, timeout = 8000) {
   return new Promise((resolve, reject) => {
-    execFile(program, args, { timeout }, (err, stdout, stderr) => {
+    const done = (err, stdout, stderr) => {
       if (!err) return resolve(stdout);
       // never err.message: it has the whole command in it, a text and the number it goes to too
       const why = err.killed ? `no answer in ${timeout / 1000} s` : err.code === "ENOENT" ? "not installed" : `ended with ${err.code ?? err.signal}`;
       // `late`: it had no answer in time; `unheard`: that, or it could not be run at all: either
       // says nothing about what was asked; `code`: "ENOENT" when there is no such program, else its exit code
       reject(Object.assign(new Error(stderr.trim() || `${program}: ${why}`), { late: err.killed, unheard: err.killed || typeof err.code === "string", code: err.code }));
-    });
+    };
+    try {
+      execFile(program, args, { timeout }, done);
+    } catch (e) {
+      done(e, "", ""); // no memory for another program, for example
+    }
   });
 }
 
@@ -120,12 +125,12 @@ async function call(path, iface, member, signature = "", ...args) {
   return out.trim() ? JSON.parse(out).data : [];
 }
 
-/** Reads properties; resolves with { name: value }. Not with busctl's own get-property, which starts KDE Connect whatever it is told. */
+/** Reads properties; resolves with { name: value }. One written "name?" may be missing: an older KDE Connect has it not. Not with busctl's own get-property, which starts KDE Connect whatever it is told. */
 async function props(path, iface, ...names) {
   const [all] = await call(path, "org.freedesktop.DBus.Properties", "GetAll", "s", iface);
-  const missing = names.find((n) => !all[n]);
+  const missing = names.find((n) => !n.endsWith("?") && !all[n]);
   if (missing) throw new Error(`no ${missing} there`);
-  return Object.fromEntries(names.map((n) => [n, all[n].data]));
+  return Object.fromEntries(names.map((n) => n.replace("?", "")).map((n) => [n, all[n]?.data]));
 }
 
 /** Asks the bus itself something. */
@@ -314,7 +319,7 @@ async function loadNote(id, noteId, said = "") {
   reading = `${id}/${noteId}`;
   let p = null;
   try {
-    p = await props(`${devicePath(id, "notifications")}/${noteId}`, `${IFACE}.notifications.notification`, "appName", "title", "text", "dismissable", "silent", "isConversation");
+    p = await props(`${devicePath(id, "notifications")}/${noteId}`, `${IFACE}.notifications.notification`, "appName", "title", "text", "dismissable", "silent", "isConversation?");
   } catch (e) {
     if (reading) logOnce(`notification ${noteId}: ${e.message}`);
     if (reading && e.unheard) throw e; // no answer in time: what is known of it stays
@@ -325,7 +330,7 @@ async function loadNote(id, noteId, said = "") {
   const news = said === "posted" || (said === "updated" && (old?.title !== p?.title || old?.text !== p?.text));
   if (!p || news || !old) notes.delete(noteId); // re-inserted last: the newest is last
   if (!p) return false;
-  // only a chat's text is HTML (KDE Connect 26.04 to 26.12, and its master): in any other, "<b>" is what the sender wrote
+  // only a chat's text is HTML (KDE Connect 26.04 to 26.12, and its master; before, there were no chats): in any other, "<b>" is what the sender wrote
   const chat = p.isConversation ? draw.chat(p.text, p.title) : null;
   notes.set(noteId, { ...p, chat, at: !news ? (old?.at ?? null) : p.silent ? null : Date.now() });
   return news && !p.silent && (said === "posted" || p.dismissable);
@@ -434,7 +439,14 @@ function startMonitor() {
     // what ownerNow() asks: see `knock` below
     `type='method_call',interface='org.freedesktop.DBus',member='GetNameOwner',arg0='${SERVICE}'`,
   ];
-  const child = spawn("busctl", ["--user", "--json=short", "monitor", ...matches.map((m) => `--match=${m}`)], { stdio: ["ignore", "pipe", "pipe"] });
+  let child;
+  try {
+    child = spawn("busctl", ["--user", "--json=short", "monitor", ...matches.map((m) => `--match=${m}`)], { stdio: ["ignore", "pipe", "pipe"] });
+  } catch (e) {
+    // no memory for another program, for example
+    logOnce(`cannot run busctl: ${e.message}`);
+    return void setTimeout(startMonitor, MONITOR_AGAIN[Math.min(monitorEnds++, MONITOR_AGAIN.length - 1)]);
+  }
   monitor = child;
   const began = Date.now();
   let [listens, ended] = [false, false];
@@ -599,8 +611,11 @@ const shown = new Map();
 const notices = new Map();
 /** context -> the timer that disarms a quick-text key again */
 const armed = new Map();
-/** The quick-text keys whose text is on its way. */
+/** The texts that are on their way, each with its key: see textOf(). */
 const sending = new Set();
+const textOf = (context, settings) => JSON.stringify([context, settings]);
+/** Is this action, with these settings, on the control now? Another may have taken its place while something was waited for. */
+const isStill = (context, action, settings) => controls.get(context)?.action === action && isDeepStrictEqual(controls.get(context).settings, settings);
 let blinkOn = false;
 
 /** What a person sees as one character: an emoji, a flag or a letter with its accents is one, and never cut in half. */
@@ -630,8 +645,8 @@ const label = (text) => text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\uf
 const SEEN_AFTER = 700;
 /** context -> { what, since }: the message a key's press would dismiss, or what a dial shows (a message, "call", or "" for its face), and since when. */
 const onScreen = new Map();
-/** A message as onScreen has it: another one once its words are news. */
-const asShown = (id, [noteId, note]) => `${id}/${noteId} ${note.at}`;
+/** A message as onScreen has it: another one once its words are news. A chat's are, also when it changed silently. */
+const asShown = (id, [noteId, note]) => `${id}/${noteId} ${note.at} ${note.chat ? note.text : ""}`;
 
 function showing(context, what) {
   const before = onScreen.get(context);
@@ -644,10 +659,10 @@ function wasSeen(context, what, pressed = steady()) {
   return now.what === what && pressed - now.since >= SEEN_AFTER;
 }
 
-/** What is on the control now came with the user's own turn or press: the next press is for it, however soon. `what`: if it is this, and nothing else came meanwhile. */
+/** What is on the control now came with the user's own turn or press: the next press is for it, however soon, but not one made before it was there. `what`: if it is this, and nothing else came meanwhile. */
 function broughtByUser(context, what = null) {
   const now = onScreen.get(context);
-  if (now && (what === null || now.what === what)) now.since = -SEEN_AFTER;
+  if (now && (what === null || now.what === what)) now.since = steady() - SEEN_AFTER;
 }
 
 function look(context, { action, settings }) {
@@ -691,7 +706,7 @@ function look(context, { action, settings }) {
     case "away":
       return awayLook();
     case "sms":
-      if (sending.has(context)) return { title: "Sending…", state: true };
+      if (sending.has(textOf(context, settings))) return { title: "Sending…", state: true };
       if (armed.has(context)) return { title: "Press again\nto send", state: true };
       return { title: null, state: false };
     default:
@@ -783,8 +798,8 @@ async function press(context, { action, settings }) {
           renderAll();
           return notice(context, notes.length ? "Can't dismiss\nthis one" : "Nothing to\ndismiss");
         }
-        // it came as the key was pressed: it shows now, and the next press is for it
-        if (!wasSeen(context, asShown(id, newest), pressed)) return renderAll();
+        // it came as the key was pressed: it shows now, and the next press is for it (HubDeck can run this on no key, too)
+        if (controls.has(context) && !wasSeen(context, asShown(id, newest), pressed)) return renderAll();
         const next = newestToDismiss(notes.filter((n) => n !== newest));
         await dismiss(id, newest[0]);
         renderAll();
@@ -797,7 +812,7 @@ async function press(context, { action, settings }) {
     }
   } catch (e) {
     log(`${action}: ${e.message}`);
-    notice(context, "Didn't\nwork");
+    if (isStill(context, action, settings)) notice(context, "Didn't\nwork");
   }
 }
 
@@ -806,10 +821,12 @@ async function press(context, { action, settings }) {
  * (with a leading +, and * and #): it takes what stands between spaces for several people.
  */
 function dialled(typed) {
-  // what people put between digits: spaces, brackets, dashes, dots, and marks nobody sees that a copied number brings
-  const number = typed.replace(/[\s\p{Cf}\p{Pd}()./]/gu, "");
-  // no number has more than 17 digits, a 00 in front included: more are two numbers
-  return /^\+?[\d*#]*\d[\d*#]*$/.test(number) && number.replace(/\D/g, "").length <= 17 ? number : "";
+  // what people put between digits: spaces, brackets, dashes, dots, and marks nobody sees that a copied number brings.
+  // In "+44 (0)20 ..." the 0 is for who dials without the country's code
+  const number = typed.replace(/^([\s\p{Cf}(]*(?:\+|00)[^(]*)\(\s*0\s*\)/u, "$1").replace(/[\s\p{Cf}\p{Pd}()./]/gu, "");
+  // no number has more than 15 digits, and a 00 in front: more are two numbers
+  const most = number.startsWith("00") ? 17 : 15;
+  return /^\+?[\d*#]*\d[\d*#]*$/.test(number) && number.replace(/\D/g, "").length <= most ? number : "";
 }
 
 /**
@@ -830,7 +847,8 @@ function disarm(context) {
 }
 
 async function sms(context, id, settings) {
-  if (sending.has(context)) return; // the press before this one is sending it
+  const text = textOf(context, settings);
+  if (sending.has(text)) return; // the press before this one is sending it
   const to = String(settings?.to ?? "").trim();
   const message = String(settings?.message ?? "On my way").trim();
   if (!to || !message) return notice(context, "Set a number\nand text");
@@ -841,7 +859,7 @@ async function sms(context, id, settings) {
     armed.set(context, setTimeout(() => disarm(context), ARMED_FOR));
     return render(context);
   }
-  sending.add(context);
+  sending.add(text);
   disarm(context);
   render(context);
   let said = "";
@@ -853,10 +871,10 @@ async function sms(context, id, settings) {
     log(`sms: ${e.message}`);
     said = "Not sure it\nwas sent";
   } finally {
-    sending.delete(context);
+    sending.delete(text);
   }
   // the phone never says whether the text went out from there
-  notice(context, said || "Sent to\nphone");
+  if (isStill(context, "sms", settings)) notice(context, said || "Sent to\nphone");
 }
 
 // ---------- phone media ----------
@@ -1007,7 +1025,9 @@ async function awayKeySeen(context, settings) {
   const profile = (await hubdeckState())?.active;
   if (!away.on || away.key !== key || key.profile !== profile || controls.get(context)?.settings !== settings) return;
   away.settings = settings;
+  away.phoneId = resolve(settings) ?? away.phoneId; // another phone may be meant now
   saveAway();
+  awayCheck();
 }
 
 /** Called whenever the connected phones were looked up. */
@@ -1371,7 +1391,7 @@ async function dialPressed(context, { settings }) {
       return broughtByUser(context, next ? asShown(id, next) : "");
     }
     // the last message, or a call, went by itself as the dial was pressed: the press was for that, not for the face
-    const late = !wasSeen(context, "");
+    const late = seen(context) && !wasSeen(context, "");
     // a place to pick comes first: there is no weather to show until then
     if (!late && FACES[d.face] === "weather" && weatherFor(settings).choose) {
       debug(`dial ${context}: press picks a place`);
@@ -1895,7 +1915,7 @@ function weatherFor(settings, again = false) {
   const key = `${where.latitude},${where.longitude}|${units}`;
   const w = weathers.get(key);
   const wait = w?.failed ? Math.min(WEATHER_AGAIN * 2 ** (w.failed - 1), WEATHER_EVERY) : WEATHER_EVERY;
-  if (!w?.loading && (!w || again || Date.now() - w.at > wait)) loadWeather(key, where, units);
+  if (!w?.loading && (!w || again || Math.abs(Date.now() - w.at) > wait)) loadWeather(key, where, units);
   if (w?.current && Date.now() - w.got < WEATHER_GONE) return { ...w, ...toCome(w), place };
   return w?.error ? { error: w.error, where } : { where };
 }
@@ -2241,8 +2261,14 @@ ws.onopen = () => {
   started = true;
 };
 
-/** Dials whose press came as a keyDown and whose keyUp is still to come, also when the dial has left the screen meanwhile. */
-const dialDown = new Set();
+/**
+ * context -> { count, at }: a dial's keyDowns whose keyUp is still to come, also when the dial has
+ * left the screen meanwhile, and when it was last pressed or turned. HubDeck's swap setting (see
+ * heldBack) can have two at once: a press while a turn is not over yet. One left from long before
+ * lost its keyUp, as HubDeck 0.2.5 does when the page changes.
+ */
+const dialDown = new Map();
+const DOWN_TOGETHER = 2_000;
 
 /**
  * What a press or a turn is for: the action and its settings come with it. A control that is not
@@ -2273,9 +2299,17 @@ function pressed(context, control) {
  */
 const heldBack = new Map();
 const TURN_FOLLOWS_WITHIN = 50;
+/**
+ * A dial can click as it is pushed, too, and that is a press all the same: then it is let go
+ * sooner after the click than HubDeck ends such a turn (450 ms). context -> { control, note, at }:
+ * the press dropped for a turn, the message that was shown then, and when the turning went on last
+ */
+const dropped = new Map();
+const LET_GO_WITHIN = 300;
 
 function holdBack(context, control) {
   endHold(context, true);
+  dropped.delete(context);
   heldBack.set(context, { control, timer: setTimeout(() => endHold(context, true), TURN_FOLLOWS_WITHIN) });
 }
 
@@ -2285,8 +2319,25 @@ function endHold(context, press) {
   if (!held) return;
   clearTimeout(held.timer);
   heldBack.delete(context);
-  if (press) pressed(context, held.control);
-  else debug(`${held.control.action} ${context}: the press was the beginning of a turn (HubDeck's swap setting): no press`);
+  if (press) return pressed(context, held.control);
+  dropped.set(context, { control: held.control, note: dials.get(context)?.note, at: 0 });
+  debug(`${held.control.action} ${context}: the press was the beginning of a turn (HubDeck's swap setting): no press, unless it is let go soon`);
+}
+
+/** A control was let go: does the press that was dropped for a click by accident. */
+function letGo(context) {
+  endHold(context, true);
+  const press = dropped.get(context);
+  dropped.delete(context);
+  if (!press || steady() - press.at >= LET_GO_WITHIN) return;
+  const d = dials.get(context);
+  if (d?.mode === "message" && d.note !== press.note) {
+    // the click went on to another message: the press was for the one before
+    d.note = press.note;
+    renderDial(context);
+    broughtByUser(context);
+  }
+  pressed(context, press.control);
 }
 
 ws.onmessage = ({ data }) => {
@@ -2323,17 +2374,24 @@ ws.onmessage = ({ data }) => {
       break;
     case "keyDown": {
       const control = heard(m);
-      if (m.action === "dial" && controls.has(m.context)) dialDown.add(m.context);
+      if (m.action === "dial" && controls.has(m.context)) {
+        const before = dialDown.get(m.context);
+        dialDown.set(m.context, { count: before && steady() - before.at < DOWN_TOGETHER ? before.count + 1 : 1, at: steady() });
+      }
       const turns = ["dial", "media"].includes(m.action) && !/(^|\/)keys\./.test(m.context);
       if (turns) holdBack(m.context, control);
       else pressed(m.context, control);
       break;
     }
     case "keyUp": {
-      endHold(m.context, true);
+      letGo(m.context);
       if (m.action !== "dial") break;
       // the release of a press that was done at its keyDown
-      if (dialDown.delete(m.context)) break;
+      const down = dialDown.get(m.context);
+      if (down) {
+        if (--down.count <= 0) dialDown.delete(m.context);
+        break;
+      }
       // HubDeck (from 0.2.7) tells what was pressed that it was let go, also when its control has
       // left the screen meanwhile: nothing to do, and nothing to draw there any more
       if (!controls.has(m.context)) break;
@@ -2346,6 +2404,7 @@ ws.onmessage = ({ data }) => {
     }
     case "dialRotate": {
       endHold(m.context, false);
+      for (const now of [dropped.get(m.context), dialDown.get(m.context)]) if (now) now.at = steady();
       const control = heard(m);
       if (m.action === "dial") onDial("turn", m.context, () => dialTurn(m.context, control, m.ticks));
       else if (m.action === "media") {

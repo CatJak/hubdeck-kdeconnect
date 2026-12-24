@@ -48,10 +48,12 @@ test("a number typed with spaces is one number, and what is no number is not sen
     ["(+48)\u00a0601.234\u2013567", "+48601234567"],
     ["*31# 555 1234", "*31#5551234"],
     ["\u202a+44 20 7946 0958\u202c", "+442079460958"],
+    ["+44 (0)20 7946 0958", "+442079460958"],
+    ["0044 (0) 7911 123456", "00447911123456"],
   ];
   for (const [i, [to]] of asked.entries()) b.put(`keys.${i}`, "sms", { to, message: "Hi", confirm: "no" });
-  const refused = ["555+1234", "+", "( )", "--help", "555 1234, 555 5678", "601 234 567 602 345 678", "Mum"];
-  for (const [i, to] of refused.entries()) b.put(`keys.${i + 5}`, "sms", { to, message: "Hi", confirm: "no" });
+  const refused = ["555+1234", "+", "( )", "--help", "555 1234, 555 5678", "1234 5678 8765 4321", "601 234 567 602 345 678", "Mum"];
+  for (const [i, to] of refused.entries()) b.put(`keys.${i + 6}`, "sms", { to, message: "Hi", confirm: "no" });
   await sleep(300);
   for (const [i, [, to]] of asked.entries()) {
     b.press(`keys.${i}`);
@@ -59,8 +61,8 @@ test("a number typed with spaces is one number, and what is no number is not sen
     assert.match(texts(b)[i], new RegExp(`--destination=${to.replace(/[+*]/g, "\\$&")}\\|$`));
   }
   for (const [i, to] of refused.entries()) {
-    b.press(`keys.${i + 5}`);
-    await b.title(`keys.${i + 5}`, "Check the\nnumber").catch((e) => assert.fail(`${to}: ${e.message}`));
+    b.press(`keys.${i + 6}`);
+    await b.title(`keys.${i + 6}`, "Check the\nnumber").catch((e) => assert.fail(`${to}: ${e.message}`));
   }
   assert.equal(texts(b).length, asked.length);
 });
@@ -358,6 +360,56 @@ test("a turn that HubDeck sends as a turn while pressed (its swap setting) is no
   assert.deepEqual([b.calls("ring").length, b.calls("media").length], [1, 1]);
 });
 
+test("a press counts though the dial clicks as it is pushed, and is for the message shown then", {}, async (b) => {
+  b.phone("media 1 Song|Band");
+  for (const n of [1, 2, 3]) b.phone(`notify ${n} Messages Mum${n}|words ${n}`);
+  b.put("dial", "dial", { press: "ring", popup: "30" });
+  b.put("knobs.0", "media", {});
+  await b.shows("dial", "3 new");
+  b.press("dial");
+  await b.shows("dial", "words 3");
+  await sleep(200);
+  const click = async (context, gap) => {
+    b.event("keyDown", context);
+    await sleep(gap);
+    b.turn(context, -1);
+    await sleep(120);
+    b.event("keyUp", context);
+  };
+  await click("dial", 20);
+  await b.called("dismiss 3");
+  await b.shows("dial", "words 2");
+  await sleep(100);
+  await click("dial", 0);
+  await b.called("dismiss 2");
+  await click("knobs.0", 20);
+  await b.called("media PlayPause");
+  await sleep(500);
+  assert.deepEqual([b.calls("dismiss").length, b.calls("media").length], [2, 1]);
+});
+
+test("with HubDeck's swap setting, a press soon after a turn counts once", {}, async (b) => {
+  for (const n of [1, 2, 3]) b.phone(`notify ${n} Messages Mum${n}|words ${n}`);
+  b.put("dial", "dial", { popup: "30" });
+  await b.shows("dial", "3 new");
+  b.press("dial");
+  await b.shows("dial", "words 3");
+  await sleep(200);
+  for (const held of [0, 90]) {
+    // as its engine sends them: a turn begins, a press comes before it is over, and the turn's end
+    b.event("keyDown", "dial");
+    b.turn("dial", held ? 1 : -1);
+    await sleep(150);
+    b.event("keyDown", "dial");
+    await sleep(held);
+    b.event("keyUp", "dial");
+    await sleep(350);
+    b.event("keyUp", "dial");
+    await sleep(400);
+    assert.equal(b.calls("dismiss").length, held ? 2 : 1, JSON.stringify(b.calls("dismiss")));
+  }
+});
+
 // ---- errors ----
 
 test("what HubDeck answers to a mistake is in its log, and not over and over", { hubdeck: (m, b) => m.event === "log" && b.tell({ event: "error", message: 'unknown event "log"' }) }, async (b) => {
@@ -487,6 +539,50 @@ test("a scroll helper that dies each time is not started again at every turn", p
   await b.shows("dial", "Can't scroll");
   const starts = b.read("starts").trim().split("\n").length;
   assert.ok(starts <= 3, `started ${starts} times`);
+});
+
+test("a dial's hold that showed the notifications works once it is the dial's", {}, async (b) => {
+  b.phone("notify 1 Messages Ann");
+  b.put("keys.1", "battery");
+  b.put("dial:hold", "notifications");
+  await b.title("keys.1", "80%");
+  await sleep(300);
+  b.phone("unnotify 1");
+  await sleep(300);
+  b.gone("dial:hold");
+  b.put("dial:hold", "dial", { press: "ring" });
+  await sleep(100);
+  b.press("dial:hold");
+  await b.called("ring");
+});
+
+test("a text on its way stays with its own key: another in the same place is sent as well, and says its own", { bin: { "kdeconnect-cli": cli("sleep 1") } }, async (b) => {
+  const [mum, dad] = ["111", "222"].map((to) => ({ to, message: "Hi", confirm: "no" }));
+  b.put("keys.0", "sms", mum);
+  await sleep(500);
+  b.press("keys.0");
+  await b.title("keys.0", "Sending…");
+  await until(() => texts(b).length === 1, "the first");
+  b.gone("keys.0");
+  b.put("keys.0", "battery");
+  await b.title("keys.0", "80%");
+  await sleep(1300);
+  assert.equal(b.titles["keys.0"], "80%", "not what became of a text");
+  for (const settings of [mum, dad]) for (const event of ["keyDown", "keyUp"]) b.tell({ event, action: "sms", context: "run.sms", settings });
+  await until(() => texts(b).length === 3, "both of two texts run on no key");
+});
+
+test("a listener that can't be started, for want of memory, is tried again", { env: broken(`
+  const c = require("node:child_process"), real = c.spawn;
+  let times = 0;
+  c.spawn = (...of) => { if (times++ < 2) throw Object.assign(new Error("spawn ENOMEM"), { code: "ENOMEM" }); return real(...of); };`) }, async (b) => {
+  b.put("keys.1", "battery");
+  await b.title("keys.1", "80%");
+  await until(() => {
+    b.phone("battery 42 0");
+    return b.titles["keys.1"] === "42%";
+  }, "the plugin to hear the phone", 9000);
+  assert.deepEqual(b.exits, []);
 });
 
 // ---- the computer's clock ----

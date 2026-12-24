@@ -127,6 +127,17 @@ test("away mode guards the phone, not a laptop that is connected too", { before:
   await b.title("keys.9", "Away");
 });
 
+test("away mode guards another device once its key's Phone setting says so", { before: withLaptop }, async (b) => {
+  await awayOn(b, { delay: 1 });
+  b.put("keys.9", "away", { delay: 1, phone: "Thinkpad" });
+  await until(() => remembered(b).phoneId === "laptop0", "the other one to be guarded");
+  b.phone("leave");
+  await sleep(1500);
+  assert.equal(b.titles["keys.9"], "Away mode\non");
+  b.phone("laptop 0");
+  await b.title("keys.9", "Away");
+});
+
 test("a laptop alone is no phone: a blank setting says so, and only its name means it", { before: async (b) => (await withLaptop(b), b.phone("reachable 0")) }, async (b) => {
   b.put("keys.1", "battery");
   b.put("keys.2", "battery", { phone: "thinkpad" });
@@ -518,6 +529,11 @@ test("a weather that did not come is asked for again after a minute, then less o
   await b.shows("dial", "77°");
   later(14 * MINUTE);
   await askedAgain(0, "and as seldom as before once it came");
+  weather.down = true;
+  later(2 * MINUTE);
+  await askedAgain(1, "down once more");
+  later(-2 * HOUR); // the computer's clock was ahead, and is put right
+  await askedAgain(1, "whatever the clock did");
 });
 
 test("weather that is old says from when it is, its hours start now, and after a day it is gone", { env: forecasts, before: async () => (clock(EVENING), Object.assign(weather, { down: false, zone: 9 * 3600 })) }, async (b) => {

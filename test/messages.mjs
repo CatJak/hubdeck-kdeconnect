@@ -256,6 +256,58 @@ test("a key pressed just as another message comes doesn't dismiss that one", {},
   await b.called("dismiss 1");
 });
 
+test("two presses while KDE Connect is slow dismiss one message, not the next one unseen", {}, async (b) => {
+  b.put("key", "notifications");
+  for (const n of [1, 2, 3, 4, 5, 6]) b.phone(`notify ${n} Messages Mum${n}`);
+  await b.title("key", "6\nMessages: Mum6");
+  for (const [newest, slow] of [[6, 50], [5, 100], [4, 200]]) {
+    await sleep(SEEN);
+    b.mock.kill("SIGSTOP");
+    b.press("key");
+    await sleep(250);
+    b.press("key");
+    await sleep(slow);
+    b.mock.kill("SIGCONT");
+    await b.called(`dismiss ${newest}`);
+    await sleep(500);
+    assert.ok(!b.calls("dismiss").includes(`dismiss ${newest - 1}`), `round ${newest}: ${b.calls("dismiss")}`);
+  }
+  assert.ok(!b.sent.some((m) => /Didn't/.test(m.title)), "and the key says nothing of the second press");
+});
+
+test("a chat that changed silently just before the press is not dismissed unread", {}, async (b) => {
+  b.put("dial", "dial", DIAL);
+  b.phone("hushedchat 1 Messages Bob|<b>Bob</b>: hello");
+  await sleep(300);
+  b.press("dial"); // silent ones wait for that
+  await b.shows("dial", "hello");
+  await sleep(SEEN);
+  b.phone("update 1 Messages Bob|<b>Bob</b>: read this");
+  await b.shows("dial", "read this");
+  b.press("dial");
+  await sleep(SEEN);
+  assert.deepEqual(b.calls("dismiss"), []);
+  b.press("dial");
+  await b.called("dismiss 1");
+});
+
+test("run on no key, the notifications action dismisses the newest", {}, async (b) => {
+  b.phone("notify 1 Messages Ann");
+  b.phone("notify 2 Messages Bob");
+  await sleep(SEEN);
+  for (const event of ["keyDown", "keyUp"]) b.tell({ event, action: "notifications", context: "run.notifications", settings: {} });
+  await b.called("dismiss 2");
+});
+
+const before26 = "#!/bin/sh\n/usr/bin/busctl \"$@\" | sed -u s/isConversation/unknownThen/\n";
+test("a KDE Connect before 26.04, which knows no chats, has its notifications shown", { bin: { busctl: before26 } }, async (b) => {
+  b.put("key", "notifications");
+  b.put("dial", "dial", DIAL);
+  b.phone("notify 1 Messages Mum|Is <b> a tag?");
+  await b.title("key", "1\nMessages: Mum");
+  await b.shows("dial", "Is <b> a tag?");
+});
+
 // ---------- the list ----------
 
 const waiting = (b) => ["quiet 10 App Ten", "quiet 9 App Nine", "quiet 11 App Eleven", "quiet 2 App Two"].forEach((line) => b.phone(line));
