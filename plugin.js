@@ -162,48 +162,110 @@ async function inOrder(names) {
   return new Map(Object.entries(names).sort(([a], [b]) => rank(a) - rank(b) || (a < b ? -1 : 1)));
 }
 
+/** How long signals that come while their job runs are gathered, before it runs once more for all of them. */
+const GATHER = 150;
+
+/** `job`, made to run at once when it is asked for, but never twice at a time: asked for while it runs, it runs once more after that. */
+function oneAtATime(job) {
+  let [busy, again] = [false, false];
+  return async () => {
+    again = true;
+    if (busy) return;
+    busy = true;
+    while (again) {
+      again = false;
+      await job().catch((e) => logOnce(`phones: ${e.message}`));
+      if (again) await new Promise((r) => setTimeout(r, GATHER));
+    }
+    busy = false;
+  };
+}
+
+/** Looks up the phones and what is known about each. */
+const refreshPhones = oneAtATime(lookAtPhones);
+/** The phones are looked at this often, in case a change went unannounced... */
+const LOOK_EVERY = 60_000;
+/** ...but sooner after a look KDE Connect did not answer: soon at first, then less often. */
+const LOOK_AGAIN = [2_000, 4_000, 8_000, 15_000];
+let lookTimer = null;
+/** How many looks in a row went without an answer. */
+let unanswered = 0;
 let firstLook = true;
 
-async function refreshPhones() {
+async function lookAtPhones() {
+  clearTimeout(lookTimer);
   // KDE Connect is started if it does not run yet, but only now: a look that did so each minute would bring it back each time it is quit
   if (firstLook) await askBus("StartServiceByName", "su", SERVICE, "0").catch(() => {});
   firstLook = false;
+  let answered = true;
+  let running = true;
   try {
     const [names] = await call(ROOT, "org.kde.kdeconnect.daemon", "deviceNames", "bb", true, true);
     phones = await inOrder(names ?? {});
     daemonUp = true;
     daemonOwner = (await ownerNow()) ?? daemonOwner;
   } catch (e) {
-    if (phones.size) log(`KDE Connect not reachable: ${e.message}`);
-    phones = new Map();
-    daemonOwner = "";
+    answered = false;
     daemonUp = false;
+    const owner = await ownerNow();
+    daemonOwner = owner ?? daemonOwner;
+    running = owner !== "" && e.code !== "ENOENT"; // without busctl nothing can be told
+    // one slow answer is not the phone leaving: it takes two in a row, or KDE Connect not running
+    if (!running || unanswered) {
+      if (phones.size) log(`KDE Connect not reachable: ${e.message}`);
+      phones = new Map();
+    }
   }
-  await Promise.all([...phones.keys()].map(loadPhone));
   awayCheck();
+  const loaded = await Promise.all([...phones.keys()].map(loadPhone));
+  if (daemonUp && loaded.includes(false)) answered = false;
   renderAll();
+  unanswered = answered || !running ? 0 : unanswered + 1;
+  // its start is announced: no need to look for it often
+  lookTimer = setTimeout(refreshPhones, unanswered ? LOOK_AGAIN[Math.min(unanswered, LOOK_AGAIN.length) - 1] : LOOK_EVERY);
 }
 
+/** Resolves with false when KDE Connect did not answer all of it in time. */
 async function loadPhone(id) {
-  await Promise.all([loadBattery(id), loadNotes(id), loadNetwork(id), loadMedia(id)]);
+  return !(await Promise.all([loadBattery(id), loadNotes(id), loadNetwork(id), loadMedia(id)])).includes(false);
 }
 
-async function loadNetwork(id) {
+/** "id what" -> which asking gave what is known: a read begun before that one tells old news. */
+const taken = new Map();
+let askings = 0;
+
+/** Keeps what was read or announced about a phone, unless something that was asked or said later came first. */
+function take(id, what, asking, value) {
+  const key = `${id} ${what}`;
+  if (asking < (taken.get(key) ?? 0)) return;
+  taken.set(key, asking);
+  phone(id)[what] = value;
+}
+
+/** Reads one thing about a phone; null when its plugin is off there. Resolves with false when there was no answer in time: what was known stays. */
+async function load(id, what, read) {
+  const asking = ++askings;
   try {
+    take(id, what, asking, await read());
+  } catch (e) {
+    if (e.late) return false;
+    take(id, what, asking, null);
+  }
+  return true;
+}
+
+function loadNetwork(id) {
+  return load(id, "network", async () => {
     const p = await props(devicePath(id, "connectivity_report"), `${IFACE}.connectivity_report`, "cellularNetworkType", "cellularNetworkStrength");
-    phone(id).network = p.cellularNetworkStrength >= 0 ? { type: p.cellularNetworkType, strength: p.cellularNetworkStrength } : null;
-  } catch {
-    phone(id).network = null; // no SIM, or the plugin is off
-  }
+    return p.cellularNetworkStrength >= 0 ? { type: p.cellularNetworkType, strength: p.cellularNetworkStrength } : null; // no SIM
+  });
 }
 
-async function loadBattery(id) {
-  try {
+function loadBattery(id) {
+  return load(id, "battery", async () => {
     const p = await props(devicePath(id, "battery"), `${IFACE}.battery`, "charge", "isCharging");
-    phone(id).battery = { charge: p.charge, charging: p.isCharging };
-  } catch {
-    phone(id).battery = null; // the battery plugin is off on this phone
-  }
+    return { charge: p.charge, charging: p.isCharging };
+  });
 }
 
 /** `fresh`: it arrived just now, so its age is known. */
@@ -297,6 +359,13 @@ function startMonitor() {
   });
 }
 
+/** id -> reads the phone's media, one read at a time: a player that starts announces several changes at once. */
+const mediaReads = new Map();
+function mediaChanged(id) {
+  if (!mediaReads.has(id)) mediaReads.set(id, oneAtATime(() => loadMedia(id).then(renderAll)));
+  mediaReads.get(id)();
+}
+
 function onBusMessage(m) {
   const data = m.payload?.data ?? [];
   if (m.type === "method_call") {
@@ -322,11 +391,11 @@ function onBusMessage(m) {
   }
   if (!id) return;
   if (plugin === "battery" && m.member === "refreshed") {
-    phone(id).battery = { charging: data[0], charge: data[1] };
+    take(id, "battery", ++askings, { charging: data[0], charge: data[1] });
   } else if (plugin === "mprisremote" && m.member === "propertiesChanged") {
-    return void loadMedia(id).then(renderAll);
+    return void mediaChanged(id);
   } else if (plugin === "connectivity_report" && m.member === "refreshed") {
-    phone(id).network = data[1] >= 0 ? { type: data[0], strength: data[1] } : null;
+    take(id, "network", ++askings, data[1] >= 0 ? { type: data[0], strength: data[1] } : null);
   } else if (plugin === "telephony" && m.member === "callReceived") {
     const [event, number, name] = data;
     const who = name || number || "Unknown";
@@ -601,13 +670,11 @@ async function sms(context, id, settings) {
 
 // ---------- phone media ----------
 
-async function loadMedia(id) {
-  try {
+function loadMedia(id) {
+  return load(id, "media", async () => {
     const p = await props(devicePath(id, "mprisremote"), `${IFACE}.mprisremote`, "player", "isPlaying", "title", "artist", "volume");
-    phone(id).media = p.player ? { player: p.player, playing: p.isPlaying, title: p.title, artist: p.artist, volume: p.volume } : null;
-  } catch {
-    phone(id).media = null; // the media plugin is off
-  }
+    return p.player ? { player: p.player, playing: p.isPlaying, title: p.title, artist: p.artist, volume: p.volume } : null;
+  });
 }
 
 async function mediaPress(context, id, settings) {
@@ -1861,8 +1928,7 @@ ws.onopen = () => {
   debug(`started: ${debugStarted()}; the debug log is on, written to debug.log in the plugin's folder`);
   memoryNote();
   startMonitor();
-  refreshPhones();
-  setInterval(refreshPhones, 60_000); // in case a change went unannounced
+  refreshPhones(); // and again every while, by itself
   started = true;
 };
 

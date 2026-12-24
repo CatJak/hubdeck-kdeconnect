@@ -79,6 +79,55 @@ test("when what the devices are can't be read, the first one is taken, as ever",
   await b.title("keys.1", "Battery\nunknown");
 });
 
+// ---- looking the phones up ----
+
+test("a burst of signals leads to one look at a time, and few of them", { bin: { busctl } }, async (b) => {
+  b.put("keys.1", "battery");
+  b.put("keys.8", "media");
+  await b.title("keys.1", "80%");
+  await sleep(600); // what follows the start is over
+  const before = asked(b, "deviceNames").length;
+  put(b, "hold", "deviceNames");
+  b.phone("storm 30");
+  await until(() => asked(b, "deviceNames").length > before, "a look", 5000);
+  await sleep(400);
+  assert.equal(asked(b, "deviceNames").length, before + 1, "no second look beside the first");
+  drop(b, "hold");
+  await until(() => asked(b, "deviceNames").length > before + 1, "one more look after it");
+  await sleep(800);
+  assert.equal(asked(b, "deviceNames").length, before + 2);
+  const reads = asked(b, "mprisremote").length;
+  b.phone("media 1 Song|Band");
+  b.phone("mediaburst 40");
+  b.phone("media 0 Another|Band");
+  await b.title("keys.8", "Another\nBand");
+  await sleep(500);
+  const more = asked(b, "mprisremote").length - reads;
+  assert.ok(more >= 1 && more <= 4, `the phone's media was read ${more} times for 42 signals`);
+});
+
+test("what a signal said is not overwritten by a read that began before it", { bin: { busctl } }, async (b) => {
+  b.put("keys.1", "battery");
+  b.put("dial", "dial", { face: "status" });
+  await b.title("keys.1", "80%");
+  await b.shows("dial", "LTE");
+  await sleep(600);
+  for (const [what, signal, seen] of [["device.battery", "battery 42 1", () => b.titles["keys.1"] === "42%\nCharging"], ["device.connectivity_report", "signal 5G 4", () => b.words("dial").includes("5G")]]) {
+    const before = asked(b, "has its answer").length;
+    const told = asked(b, "told it").length;
+    put(b, "hold", what);
+    b.phone("storm 1");
+    await until(() => asked(b, "has its answer").length > before, `a read of ${what}`);
+    const from = b.sent.length;
+    b.phone(signal);
+    await until(seen, `the signal's value; the key reads ${b.titles["keys.1"]}`);
+    drop(b, "hold");
+    await until(() => asked(b, "told it").length > told, "the old answer");
+    await sleep(300);
+    assert.ok(seen(), `the old answer won: ${JSON.stringify(titles(b, "keys.1", from))}, ${b.words("dial")}`);
+  }
+});
+
 // ---- KDE Connect stopping, hanging, coming back ----
 
 test("KDE Connect stays quit when it was quit", { before: async () => rmSync(STARTED, { force: true }) }, async (b) => {
@@ -98,6 +147,33 @@ test("the plugin's start may start KDE Connect", { daemon: false, before: async 
   await b.title("keys.1", "Phone\noffline");
   await sleep(1500);
   assert.equal(readFileSync(STARTED, "utf8").trim().split("\n").length, 1, "once, not again and again");
+});
+
+test("a look that fails is tried again soon, and one alone does not say offline", { bin: { busctl } }, async (b) => {
+  b.put("keys.1", "battery");
+  b.put("keys.9", "away", { delay: 1 });
+  await b.title("keys.1", "80%");
+  b.press("keys.9");
+  await b.title("keys.9", "Away mode\non");
+  await sleep(600);
+  // one fails
+  let from = b.sent.length;
+  let before = asked(b, "deviceNames").length;
+  put(b, "fail", "deviceNames");
+  b.phone("storm 1");
+  await until(() => asked(b, "deviceNames").length > before, "a look");
+  drop(b, "fail");
+  await until(() => asked(b, "deviceNames").length > before + 1, "another one soon", 6000);
+  await sleep(300);
+  assert.deepEqual(titles(b, "keys.1", from), [], "the key did not blink");
+  // several fail
+  put(b, "fail", "deviceNames");
+  b.phone("storm 1");
+  await b.title("keys.1", "Phone\noffline", 8000);
+  drop(b, "fail");
+  await b.title("keys.1", "80%", 8000);
+  assert.equal(b.read("loginctl.log"), "", "away mode did not take it for the phone leaving");
+  assert.equal(b.titles["keys.9"], "Away mode\non");
 });
 
 await run();
