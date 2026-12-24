@@ -1016,26 +1016,28 @@ async function dialPressed(context, { settings }) {
 
 // turns come faster than wpctl answers: add them up and send one change at a time
 let volumeBusy = false;
-let volumeTicks = 0;
+const volumeTurns = [];
+/** wpctl answers at once or hangs: longer than this it is given up (ms). */
+const WPCTL_AT_MOST = 3000;
 async function systemVolume(context, ticks) {
-  volumeTicks += ticks;
+  volumeTurns.push([Date.now(), ticks]);
   if (volumeBusy) return;
   volumeBusy = true;
   try {
-    while (volumeTicks) {
-      const t = volumeTicks;
-      volumeTicks = 0;
-      const step = `${Math.abs(t) * 2}%${t > 0 ? "+" : "-"}`;
-      await run("wpctl", ["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", step]);
+    while (volumeTurns.length) {
+      const t = addUp(volumeTurns);
+      if (t) await run("wpctl", ["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", `${Math.abs(t) * 2}%${t > 0 ? "+" : "-"}`], WPCTL_AT_MOST);
+      if (volumeTurns.length) continue; // more came meanwhile
+      const out = await run("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"], WPCTL_AT_MOST);
+      const v = Number(out.match(/([\d.]+)/)?.[1] ?? 0);
+      const muted = /MUTED/.test(out);
+      dialOverlay(context, () => draw.value(v, muted ? "Muted" : "Volume", { muted }));
     }
-    const out = await run("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"]);
-    const v = Number(out.match(/([\d.]+)/)?.[1] ?? 0);
-    const muted = /MUTED/.test(out);
-    dialOverlay(context, () => draw.value(v, muted ? "Muted" : "Volume", { muted }));
   } catch (e) {
     logOnce(`volume: ${e.message}`);
     dialOverlay(context, () => draw.notice("Can't change the volume (wpctl)"));
   } finally {
+    volumeTurns.length = 0; // after an error: clicks made while it hung are not played out later
     volumeBusy = false;
   }
 }
