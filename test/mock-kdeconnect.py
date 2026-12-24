@@ -7,9 +7,23 @@ Reads commands on stdin to fake phone events:
   notify <id> <app> <title>          sticky <id> <app> <title> (can't be dismissed)
   unnotify <id>                      reachable <0|1>
   flood <id> <times> (that notification is updated that many times at once)
+  update <id> <app> <title>          its words change, announced as KDE Connect 26.04 to 26.12 does:
+                                     ready() on the notification itself and nothing else
+  updated <id> <app> <title>         the same as KDE Connect's master announces it since December
+                                     2026: notificationUpdated() as well
+  quiet <id> <app> <title>           it is there, but nothing announces it
+  leave / return                     the phone drops off and its notifications go with no word;
+                                     it comes back and posts them again, silent, numbered from 1
+  talking <name> / ended <name>      a call answered or over, as the master announces it
+  laptop <0|1>                       a paired laptop is connected too; its id sorts first
+  smsplugin <0|1>                    KDE Connect's SMS plugin is loaded for the phone or not
+  lag <seconds>                      the phone takes that long to take a new media volume
+  storm <times>                      deviceListChanged that many times at once
+  mediaburst <times>                 the media's propertiesChanged that many times at once
   signal <type> <strength>           media <playing 0|1> <title>|<artist>
 A title may carry the text after a "|": notify n1 Messages Mum|Dinner on Sunday?
 Also plays a computer media player (org.mpris.MediaPlayer2.mock) and the phone's media volume.
+activeNotifications answers in no useful order, as the real one does (the keys of a QHash).
 Like the real daemon, "ring" sends callReceived("callReceived", ...) and "answered" closes the
 call's desktop notification (a CloseNotification call), which is all the daemon does then.
 Logs each method the plugin calls to stdout as "CALL <member> <args>", and each time a
@@ -17,6 +31,7 @@ notification is read as "CALL read <id>".
 Needs: pip install dbus-next
 """
 import asyncio
+import hashlib
 import sys
 
 from dbus_next import Message
@@ -24,6 +39,7 @@ from dbus_next.aio import MessageBus
 from dbus_next.service import ServiceInterface, dbus_property, method, signal, PropertyAccess
 
 DEV = "phone1"
+LAPTOP = "laptop0"
 BASE = f"/modules/kdeconnect/devices/{DEV}"
 
 
@@ -37,11 +53,17 @@ class Daemon(ServiceInterface):
 
     @method()
     def devices(self, onlyReachable: "b", onlyPaired: "b") -> "as":
-        return [DEV] if (state["reachable"] or not onlyReachable) else []
+        return sorted(self.deviceNames_(onlyReachable))
 
     @method()
     def deviceNames(self, onlyReachable: "b", onlyPaired: "b") -> "a{ss}":
-        return {DEV: "Pixel"} if (state["reachable"] or not onlyReachable) else {}
+        return self.deviceNames_(onlyReachable)
+
+    def deviceNames_(self, only_reachable):
+        names = {LAPTOP: "Thinkpad"} if state["laptop"] else {}
+        if state["reachable"] or not only_reachable:
+            names[DEV] = "Pixel"
+        return names  # by id, as the real one's QMap
 
     @signal()
     def deviceListChanged(self):
@@ -49,16 +71,25 @@ class Daemon(ServiceInterface):
 
 
 class Device(ServiceInterface):
-    def __init__(self):
+    def __init__(self, name="Pixel", kind="phone"):
         super().__init__("org.kde.kdeconnect.device")
+        self._name, self._kind = name, kind
 
     @dbus_property(access=PropertyAccess.READ, name="name")
     def device_name(self) -> "s":
-        return "Pixel"
+        return self._name
+
+    @dbus_property(access=PropertyAccess.READ, name="type")
+    def device_type(self) -> "s":
+        return self._kind
 
     @dbus_property(access=PropertyAccess.READ)
     def isReachable(self) -> "b":
-        return state["reachable"]
+        return state["reachable"] if self._kind == "phone" else state["laptop"]
+
+    @method()
+    def hasPlugin(self, name: "s") -> "b":
+        return self._kind == "phone" and (name != "kdeconnect_sms" or state["smsplugin"])
 
     @signal()
     def reachableChanged(self, r) -> "b":
@@ -115,7 +146,7 @@ class Notifications(ServiceInterface):
 
     @method()
     def activeNotifications(self) -> "as":
-        return list(state["notes"])
+        return sorted(state["notes"], key=lambda n: hashlib.md5(n.encode()).digest())
 
     @signal()
     def notificationPosted(self, i) -> "s":
@@ -131,10 +162,15 @@ class Notifications(ServiceInterface):
 
 
 class Note(ServiceInterface):
-    def __init__(self, nid, app, title, dismissable=True):
+    def __init__(self, nid, app, title, dismissable=True, silent=False):
         super().__init__("org.kde.kdeconnect.device.notifications.notification")
         title, _, text = title.partition("|")
         self.nid, self._app, self._title, self._text, self._dismissable = nid, app, title, text or "body", dismissable
+        self._silent = silent
+
+    def say(self, title):
+        self._title, _, text = title.partition("|")
+        self._text = text or "body"
 
     @dbus_property(access=PropertyAccess.READ)
     def appName(self) -> "s":
@@ -152,6 +188,14 @@ class Note(ServiceInterface):
     @dbus_property(access=PropertyAccess.READ)
     def dismissable(self) -> "b":
         return self._dismissable
+
+    @dbus_property(access=PropertyAccess.READ)
+    def silent(self) -> "b":
+        return self._silent
+
+    @signal()
+    def ready(self):
+        pass
 
     @method()
     def dismiss(self):
@@ -198,8 +242,11 @@ class MprisRemote(ServiceInterface):
 
     @volume.setter
     def volume(self, v: "i"):
-        state["phone_volume"] = v
         log("phonevolume", v)
+        if state["lag"]:
+            loop.call_later(state["lag"], state.__setitem__, "phone_volume", v)
+        else:
+            state["phone_volume"] = v
 
     @dbus_property(access=PropertyAccess.READ)
     def player(self) -> "s":
@@ -251,10 +298,15 @@ class Conversations(ServiceInterface):
         log("sms", text)
 
 
-state = {"reachable": True, "charge": 80, "charging": False, "notes": {}, "network": ["LTE", 3], "phone_volume": 50, "media": {"player": "", "playing": False, "title": "", "artist": ""}}
+state = {"reachable": True, "charge": 80, "charging": False, "notes": {}, "network": ["LTE", 3], "phone_volume": 50, "lag": 0, "laptop": False, "smsplugin": True, "gone": [], "media": {"player": "", "playing": False, "title": "", "artist": ""}}
 bus = None
 ifaces = {}
 loop = None
+
+
+def add_note(note):
+    state["notes"][note.nid] = note
+    bus.export(f"{BASE}/notifications/{note.nid}", note)
 
 
 def remove_note(nid):
@@ -278,6 +330,7 @@ async def main():
     ifaces.update(daemon=Daemon(), device=Device(), battery=Battery(), tel=Telephony(), notes=Notifications())
     bus.export("/modules/kdeconnect", ifaces["daemon"])
     bus.export(BASE, ifaces["device"])
+    bus.export(f"/modules/kdeconnect/devices/{LAPTOP}", Device("Thinkpad", "laptop"))
     bus.export(f"{BASE}/battery", ifaces["battery"])
     bus.export(f"{BASE}/telephony", ifaces["tel"])
     bus.export(f"{BASE}/findmyphone", FindMyPhone())
@@ -309,10 +362,46 @@ async def main():
                                        interface="org.freedesktop.Notifications", member="CloseNotification",
                                        signature="u", body=[7]))
             case ["notify" | "sticky" as kind, nid, app, title]:
-                note = Note(nid, app, title, dismissable=kind == "notify")
-                state["notes"][nid] = note
-                bus.export(f"{BASE}/notifications/{nid}", note)
+                add_note(Note(nid, app, title, dismissable=kind == "notify"))
                 ifaces["notes"].notificationPosted(nid)
+            case ["update" | "updated" as kind, nid, _, title]:
+                state["notes"][nid].say(title)
+                state["notes"][nid].ready()
+                if kind == "updated":
+                    ifaces["notes"].notificationUpdated(nid)
+            case ["quiet", nid, app, title]:
+                add_note(Note(nid, app, title))
+            case ["leave"]:
+                state["reachable"] = False
+                state["gone"] = list(state["notes"].values())
+                for note in state["gone"]:
+                    bus.unexport(f"{BASE}/notifications/{note.nid}")
+                state["notes"].clear()
+                ifaces["device"].reachableChanged(False)
+                ifaces["daemon"].deviceListChanged()
+            case ["return"]:
+                state["reachable"] = True
+                ifaces["device"].reachableChanged(True)
+                ifaces["daemon"].deviceListChanged()
+                await asyncio.sleep(0.2)
+                for i, old in enumerate(state["gone"], 1):
+                    add_note(Note(str(i), old._app, f"{old._title}|{old._text}", old._dismissable, silent=True))
+                    ifaces["notes"].notificationPosted(str(i))
+            case ["talking" | "ended" as event, name]:
+                ifaces["tel"].callReceived({"talking": "talking", "ended": "callEnded"}[event], "+100", name)
+            case ["laptop", there]:
+                state["laptop"] = there == "1"
+                ifaces["daemon"].deviceListChanged()
+            case ["smsplugin", there]:
+                state["smsplugin"] = there == "1"
+            case ["lag", seconds]:
+                state["lag"] = float(seconds)
+            case ["storm", times]:
+                for _ in range(int(times)):
+                    ifaces["daemon"].deviceListChanged()
+            case ["mediaburst", times]:
+                for _ in range(int(times)):
+                    ifaces["media"].propertiesChanged()
             case ["unnotify", nid]:
                 remove_note(nid)
             case ["flood", nid, times]:
