@@ -115,13 +115,23 @@ const BAD = "#f87171";
 
 // ---------- text ----------
 
-/** Text as XML can carry it: whole characters only, no control characters, single spaces. */
+/**
+ * No text on the dial can be longer than this: six rows of the narrowest letters are some 300, and
+ * a script may put two or three marks on each. What is over is left out before anything is
+ * measured, so that a message of thousands of letters costs no more to draw than a short one.
+ */
+const LONGEST = 1000;
+
+/** Text as XML can carry it: whole characters only, no control characters, single spaces; no longer than can fit. */
 function clean(s) {
   return String(s ?? "")
+    .slice(0, 4 * LONGEST) // spaces and control characters are still to go
     .toWellFormed()
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f￾￿]/g, "")
     .replace(/\s+/g, " ")
-    .trim();
+    .trim()
+    .slice(0, LONGEST)
+    .toWellFormed();
 }
 
 const esc = (s) => clean(s).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
@@ -137,9 +147,14 @@ function room(y, px, margin = 12) {
 function cut(s, px, max) {
   s = clean(s);
   if (width(s, px) <= max) return s;
-  const letters = [...s];
-  while (letters.length > 1 && width(letters.join("").trimEnd() + "…", px) > max) letters.pop();
-  return letters.join("").trimEnd() + "…";
+  // letters are added while there is room, not taken off one by one: the text may be far longer than the line
+  let [fits, left] = ["", max - width("…", px)];
+  for (const letter of s) {
+    left -= width(letter, px);
+    if (left < 0 && fits) break;
+    fits += letter;
+  }
+  return fits.trimEnd() + "…";
 }
 
 function text(x, y, px, color, s, { anchor = "middle", opacity } = {}) {
