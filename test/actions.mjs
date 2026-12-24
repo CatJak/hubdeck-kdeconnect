@@ -233,13 +233,15 @@ test("clicks made while the volume hung are not played out later", hangs, async 
     if (fail) writeFileSync(join(b.dir, "fail"), "");
     const asked = Date.now();
     b.turn("dial", 1);
-    await sleep(200);
+    await sleep(fail ? 1000 : 200); // when it fails, clicks made just before go too
     await turns(b, "dial", 10);
     await sleep(200);
     unlinkSync(join(b.dir, "hang"));
     if (fail) await b.shows("dial", "Can't change");
-    else await until(() => volume() !== before, "the volume to change");
-    await sleep(500);
+    else {
+      await until(() => volume() !== before, "the volume to change");
+      await sleep(500);
+    }
     const after = fail ? before : before + 0.02; // the click it was asked for came through, the old ones did not
     assert.ok(Math.abs(volume() - after) < 0.001, `${volume()}, not ${after}, after ${Date.now() - asked} ms`);
     b.turn("dial", 1);
