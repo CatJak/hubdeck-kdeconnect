@@ -445,9 +445,11 @@ function drawing(context, draws) {
 }
 
 function notice(context, text, ms = 2000) {
-  notices.set(context, { text, until: Date.now() + ms });
+  const mine = { text, until: Date.now() + ms };
+  notices.set(context, mine);
   render(context);
   setTimeout(() => {
+    if (notices.get(context) !== mine) return; // a later one is there, with its own time
     notices.delete(context);
     render(context);
   }, ms + 50);
@@ -1783,7 +1785,9 @@ ws.onmessage = ({ data }) => {
         away.settings = m.settings ?? {}; // its settings changed while on
         saveAway();
       }
-      disarm(m.context); // another text may be on this key now
+      // another action, or another text, may be on this key now
+      notices.delete(m.context);
+      disarm(m.context);
       shown.delete(m.context);
       dialShown.delete(m.context);
       if (m.action === "dial") {
