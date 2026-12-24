@@ -88,23 +88,40 @@ function run(program, args, timeout = 8000) {
       if (!err) return resolve(stdout);
       // never err.message: it has the whole command in it, a text and the number it goes to too
       const why = err.killed ? `no answer in ${timeout / 1000} s` : err.code === "ENOENT" ? "not installed" : `ended with ${err.code ?? err.signal}`;
-      reject(Object.assign(new Error(stderr.trim() || `${program}: ${why}`), { late: err.killed }));
+      // `late`: it had no answer in time; `code`: "ENOENT" when there is no such program, else its exit code
+      reject(Object.assign(new Error(stderr.trim() || `${program}: ${why}`), { late: err.killed, code: err.code }));
     });
   });
 }
 
-/** Calls a method; resolves with the reply's values (an array). */
+/** Calls a method; resolves with the reply's values (an array). KDE Connect is not started for it: who quit it wants it quit. */
 async function call(path, iface, member, signature = "", ...args) {
   const sig = signature ? [signature, ...args.map(String)] : [];
-  const out = await run("busctl", ["--user", "--json=short", "call", SERVICE, path, iface, member, ...sig]);
+  const out = await run("busctl", ["--user", "--json=short", "--auto-start=no", "call", SERVICE, path, iface, member, ...sig]);
   return out.trim() ? JSON.parse(out).data : [];
 }
 
-/** Reads properties; resolves with { name: value }. */
+/** Reads properties; resolves with { name: value }. Not with busctl's own get-property, which starts KDE Connect whatever it is told. */
 async function props(path, iface, ...names) {
-  const out = await run("busctl", ["--user", "--json=short", "get-property", SERVICE, path, iface, ...names]);
-  const values = out.trim().split("\n").map((l) => JSON.parse(l).data);
-  return Object.fromEntries(names.map((n, i) => [n, values[i]]));
+  const [all] = await call(path, "org.freedesktop.DBus.Properties", "GetAll", "s", iface);
+  const missing = names.find((n) => !all[n]);
+  if (missing) throw new Error(`no ${missing} there`);
+  return Object.fromEntries(names.map((n) => [n, all[n].data]));
+}
+
+/** Asks the bus itself something. */
+async function askBus(member, signature, ...args) {
+  const out = await run("busctl", ["--user", "--json=short", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", member, signature, ...args]);
+  return JSON.parse(out).data;
+}
+
+/** The daemon's own name on the bus, "" when KDE Connect does not run, null when that can't be told. */
+async function ownerNow() {
+  try {
+    return (await askBus("GetNameOwner", "s", SERVICE))[0];
+  } catch (e) {
+    return e.late || typeof e.code !== "number" ? null : "";
+  }
 }
 
 const devicePath = (id, plugin = "") => `${ROOT}/devices/${id}${plugin ? "/" + plugin : ""}`;
@@ -131,12 +148,17 @@ function resolve(settings) {
   return null;
 }
 
+let firstLook = true;
+
 async function refreshPhones() {
+  // KDE Connect is started if it does not run yet, but only now: a look that did so each minute would bring it back each time it is quit
+  if (firstLook) await askBus("StartServiceByName", "su", SERVICE, "0").catch(() => {});
+  firstLook = false;
   try {
     const [names] = await call(ROOT, "org.kde.kdeconnect.daemon", "deviceNames", "bb", true, true);
     phones = new Map(Object.entries(names ?? {}));
     daemonUp = true;
-    [daemonOwner] = await run("busctl", ["--user", "--json=short", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", "s", SERVICE]).then((o) => JSON.parse(o).data);
+    daemonOwner = (await ownerNow()) ?? daemonOwner;
   } catch (e) {
     if (phones.size) log(`KDE Connect not reachable: ${e.message}`);
     phones = new Map();
