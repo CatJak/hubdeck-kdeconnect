@@ -30,8 +30,7 @@ const DIAL = 240;
  */
 const KEPT_SIDE = DIAL * 4;
 const KEPT_PIXELS = 2_800_000;
-/** A GIF's whole screen is in memory while it is read: no more pixels than this. */
-const MAX_GIF_PIXELS = 8_000_000;
+const MAX_GIF_PIXELS = gif.MOST_PIXELS;
 /** A GIF that moves, or a video: the shortest any of the dial's pictures of it stays (ms), and how much of it is played. */
 const PACE = 100;
 const PLAYED = 20_000;

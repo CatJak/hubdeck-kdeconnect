@@ -9,6 +9,8 @@
 /** A delay this short (in ms) or shorter is played as DELAY, as browsers and HubDeck do. */
 const SHORTEST = 10;
 const DELAY = 100;
+/** The whole screen is in memory while the file is read, and so is each picture of it: no more pixels than this, in either. */
+const MOST_PIXELS = 8_000_000;
 /** An interlaced picture's rows come in four rounds: where each starts and how far apart its rows are. */
 const ROUNDS = [[0, 8], [4, 8], [2, 4], [1, 2]];
 
@@ -164,6 +166,8 @@ function play(bytes, show) {
     // only what is on the screen is drawn
     const [w, h] = [Math.max(0, Math.min(f.width, width - f.x)), Math.max(0, Math.min(f.height, height - f.y))];
     const wanted = f.width * f.height;
+    // a picture may say it is bigger than the screen: those before it are shown, if there are any
+    if (wanted > MOST_PIXELS) return frames > 0 ? false : fail(`too many pixels: ${f.width} x ${f.height}`);
     if (colours.length < wanted) colours = new Uint8Array(wanted);
     const made = f.palette ? unpack(bytes, f.from, f.to, f.bits, colours, wanted, tables) : 0;
     // a picture cut short is left out, unless there is no other to show and it has something
@@ -207,4 +211,4 @@ function play(bytes, show) {
   return { width, height, frames };
 }
 
-module.exports = { play, delays, header };
+module.exports = { play, delays, header, MOST_PIXELS };
