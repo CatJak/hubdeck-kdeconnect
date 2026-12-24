@@ -366,10 +366,11 @@ function dropNotes(id, noteId = "") {
 
 /**
  * The phone left, or the daemon went: its notifications go with no word, and their numbers start
- * from 1 again when it is back.
+ * from 1 again when it is back. If it rang, the end of that would not be heard either.
  */
 function forgetPhone(id) {
   dropNotes(id);
+  phone(id).ringing = null;
 }
 
 /** The notifications are numbered as they are posted (newId() in notificationsplugin.cpp), but the list has them in no order. */
@@ -420,8 +421,11 @@ let monitorEnds = 0;
 function startMonitor() {
   const matches = [
     `type='signal',sender='${SERVICE}',path_namespace='${ROOT}'`,
-    // KDE Connect closes its call notification when the call is answered or rejected
-    "type='method_call',interface='org.freedesktop.Notifications',member='CloseNotification'",
+    // the popups KDE Connect puts on the desktop and closes, and the numbers the desktop gives them: see followPopup
+    `type='method_call',sender='${SERVICE}',interface='org.freedesktop.Notifications'`,
+    "type='method_return',sender='org.freedesktop.Notifications'",
+    // the way they go from inside a Flatpak or Snap
+    `type='method_call',sender='${SERVICE}',interface='org.freedesktop.portal.Notification'`,
     // KDE Connect started, quit or restarted
     `type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='${SERVICE}'`,
     // what ownerNow() asks: see `knock` below
@@ -483,11 +487,8 @@ function mediaChanged(id) {
 
 function onBusMessage(m) {
   const data = m.payload?.data ?? [];
-  if (m.type === "method_call") {
-    if (m.member === "GetNameOwner") return; // only shows that the listener listens
-    if (m.sender === daemonOwner) endRinging();
-    return;
-  }
+  if (m.member === "GetNameOwner") return; // only shows that the listener listens
+  if (m.type === "method_call" || m.type === "method_return") return followPopup(m, data);
   if (m.type !== "signal") return;
   if (m.member === "NameOwnerChanged") {
     for (const each of known.keys()) forgetPhone(each);
@@ -520,12 +521,15 @@ function onBusMessage(m) {
     const [event, number, name] = data;
     const who = name || number || "Unknown";
     if (event === "callReceived" || event === "ringing") {
-      phone(id).ringing = { who, at: Date.now() };
-      setTimeout(() => endRinging(id), RINGING_FOR_AT_MOST + 100);
+      const ringing = { who, at: Date.now() };
+      phone(id).ringing = ringing;
+      setTimeout(() => phone(id).ringing === ringing && endRinging(id), RINGING_FOR_AT_MOST);
     } else if (event === "missedCall") {
       phone(id).ringing = null;
       phone(id).missed.push(who);
       dialsOnMissed(id, who);
+    } else if (event === "talking" || event === "callEnded") {
+      phone(id).ringing = null; // answered, or over: only KDE Connect's master says so (December 2026)
     }
   } else if (plugin === "notifications" && noteId) {
     // all that releases say of a notification that changed
@@ -544,16 +548,42 @@ function onBusMessage(m) {
   renderAll();
 }
 
-function endRinging(onlyId) {
-  let changed = false;
-  for (const [id, p] of known) {
-    if (onlyId && id !== onlyId) continue;
-    if (p.ringing && (!onlyId || Date.now() - p.ringing.at >= RINGING_FOR_AT_MOST)) {
-      p.ringing = null;
-      changed = true;
-    }
+function endRinging(id) {
+  phone(id).ringing = null;
+  renderAll();
+}
+
+/**
+ * KDE Connect puts a popup on the desktop for a call and closes it when the call is answered,
+ * rejected or given up, and up to 26.12 it says nothing else of that. It closes others all the
+ * time, one for each notification that is cleared on the phone. So the call's own is followed: the
+ * daemon asks for it (Notify), the desktop answers with its number, and that one is closed. Through
+ * the portal the daemon names it itself. What stays unseen up to 26.12 is that a call was answered
+ * after its popup was closed by hand, or with these popups switched off in the desktop's settings:
+ * that one flashes until RINGING_FOR_AT_MOST.
+ */
+function followPopup(m, data) {
+  const calls = [...known].filter(([, p]) => p.ringing).map(([id, p]) => [id, p.ringing]);
+  if (m.type === "method_return") {
+    for (const [, ringing] of calls) if (ringing.asked === `${m.destination} ${m.reply_cookie}`) ringing.popup = data[0];
+    return;
   }
-  if (changed) renderAll();
+  if (m.member === "CloseNotification" || m.member === "RemoveNotification") {
+    for (const [id, ringing] of calls) if (ringing.popup === data[0]) endRinging(id);
+    return;
+  }
+  // Notify(application, replaces, icon, title, text, buttons, hints, timeout) or AddNotification(name, { title, ... }):
+  // a call's has the phone's name for a title, and comes right after the phone began to ring
+  const portal = m.member === "AddNotification";
+  if (!portal && m.member !== "Notify") return;
+  // the event is a missed call's when the popup of one was still open: the daemon uses that again
+  if (!portal && !["callReceived", "missedCall"].includes(data[6]?.["x-kde-eventId"]?.data)) return;
+  const title = portal ? data[1]?.title?.data : data[3];
+  // (a phone that connected as it rang has no name here yet)
+  const [, ringing] = calls.find(([id, r]) => !r.asked && (phones.get(id) ?? title) === title) ?? [];
+  if (!ringing) return;
+  if (portal) ringing.asked = ringing.popup = data[0];
+  else ringing.asked = `${m.sender} ${m.cookie}`;
 }
 
 // ---------- the keys ----------

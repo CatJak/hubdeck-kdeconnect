@@ -371,4 +371,116 @@ test("a message of any length costs the same to draw, and reads as it did", {}, 
   await b.shows("dial", "Long-name");
 });
 
+// ---------- calls ----------
+
+const CALLS = async (b) => {
+  b.put("call", "calls");
+  b.put("dial", "dial", DIAL);
+};
+const ringing = (b, who = "Mum") => b.title("call", `Calling\n${who}`);
+/** It goes on ringing for `ms`. */
+async function rings(b, context, title, ms) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) assert.equal(b.titles[context], title);
+}
+
+test("a call goes on ringing when another popup is closed, and stops when its own is", {}, async (b) => {
+  await CALLS(b);
+  b.phone("notify 1 Messages Ann");
+  b.phone("ring Mum");
+  await ringing(b);
+  await b.shows("dial", "Incoming call");
+  b.phone("closepopup 7");
+  b.phone("unnotify 1");
+  await rings(b, "call", "Calling\nMum", 600);
+  b.phone("answered");
+  await b.title("call", null);
+  await until(() => !b.words("dial").includes("Incoming call"), "the dial to leave the call");
+  // a missed call's popup stays on the desktop: the daemon uses it again for the next call, under the missed call's event
+  b.phone("missed Bob");
+  await b.title("call", "Missed\nBob");
+  b.press("call");
+  b.phone("ring Eve");
+  await ringing(b, "Eve");
+  b.phone("answered");
+  await b.title("call", null);
+});
+
+test("the same when the popups go through the portal, as from a Flatpak", {}, async (b) => {
+  await CALLS(b);
+  b.phone("portal 1");
+  b.phone("ring Mum");
+  await ringing(b);
+  b.phone("closepopup 7");
+  await rings(b, "call", "Calling\nMum", 400);
+  b.phone("answered");
+  await b.title("call", null);
+});
+
+test("two phones ring: each stops for itself, answered, talking or ended", {}, async (b) => {
+  b.phone("laptop 1");
+  b.put("one", "calls", { phone: "Pixel" });
+  b.put("two", "calls", { phone: "Thinkpad" });
+  for (const [other, end] of [["answered -", "answered"], ["talking Bob", "talking Mum"], ["ended Bob", "ended Mum"]]) {
+    b.phone("ring Mum");
+    b.phone("laptopcall ring Bob");
+    await b.title("one", "Calling\nMum");
+    await b.title("two", "Calling\nBob");
+    b.phone(`laptopcall ${other}`);
+    await b.title("two", null);
+    await rings(b, "one", "Calling\nMum", 300);
+    b.phone("laptopcall ring Bob");
+    await b.title("two", "Calling\nBob");
+    b.phone(end);
+    await b.title("one", null);
+    await rings(b, "two", "Calling\nBob", 300);
+    b.phone("laptopcall answered -");
+    await b.title("two", null);
+  }
+});
+
+test("a call without a number says so in KDE Connect's words", {}, async (b) => {
+  await CALLS(b);
+  b.phone("caller unknown number");
+  await ringing(b, "unknown number");
+  await b.shows("dial", "unknown number");
+  b.phone("caller");
+  await ringing(b, "Unknown");
+  await b.shows("dial", "Unknown");
+});
+
+test("the daemon stopping, or the phone leaving, ends the ringing", {}, async (b) => {
+  await CALLS(b);
+  b.put("pixel", "calls", { phone: "Pixel" });
+  b.phone("ring Mum");
+  await ringing(b);
+  b.phone("leave");
+  await b.title("call", null);
+  b.phone("return");
+  await b.shows("dial", FACE);
+  await rings(b, "call", null, 300);
+  b.phone("ring Bob");
+  await ringing(b, "Bob");
+  await b.stopDaemon();
+  await b.title("call", null);
+  await b.startDaemon();
+  await b.shows("dial", FACE);
+  await rings(b, "call", null, 300);
+});
+
+// the plugin's minute lasts a second here
+const HURRY = `const wait = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...more) => wait(f, ms > 50000 ? 1000 : ms, ...more);`;
+test("a call that nothing ends stops after a minute, and doesn't take the next one with it", { env: { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(HURRY)}` } }, async (b) => {
+  await CALLS(b);
+  b.phone("ring Mum");
+  await ringing(b);
+  await b.title("call", null);
+  b.phone("ring Mum");
+  await ringing(b);
+  await sleep(500);
+  b.phone("ring Bob"); // the first one's minute ends while this one rings
+  await ringing(b, "Bob");
+  await rings(b, "call", "Calling\nBob", 700);
+  await b.title("call", null);
+});
+
 await run();
