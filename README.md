@@ -37,7 +37,8 @@ git -C ~/.local/share/dev.hubdeck.app/plugins/kdeconnect pull
 
 ## What you need
 
-- **HubDeck 0.2.5.** The plugin is made for that version.
+- **HubDeck 0.2.5 or later.** It was made for 0.2.5 and follows what changed for plugins up to
+  1.0.0; see [Tested on](#tested-on) for what has been tried.
 - **KDE Connect** on the computer, with the phone paired and connected. Made for KDE Plasma; it
   only needs the KDE Connect daemon, so it may work on other desktops too.
 - **The KDE Connect app on the phone**, with the permissions for what you use: notifications
@@ -87,16 +88,17 @@ figures are from the debug log's `memory:` lines.
 | Action | What it does |
 |---|---|
 | **Ring my phone** | Press to make the phone ring, even on silent. |
-| **Phone battery** | Shows the charge, and "Charging" while plugged in. Turns on (red) when the charge drops below the level you set and the phone isn't charging. |
+| **Phone battery** | Shows the charge, and "Charging" while plugged in. Turns on (red) when the charge drops to the level you set or below and the phone isn't charging. |
 | **Incoming calls** | Flashes with the caller's name while the phone rings. A missed call stays on the key until you press it. |
-| **Send clipboard to phone** | Press to put what you copied on the computer onto the phone's clipboard. |
-| **Phone notifications** | Shows how many notifications the phone has and the newest one. Press to dismiss the newest. Set "Only from this app" to e.g. `Messages` for an unread-texts key. |
-| **Phone media** | Shows what plays on the phone and is on while it plays. Press to play/pause (or skip). On a knob or the dial, turning sets the phone's media volume or skips tracks. |
-| **Away mode** | Press to turn it on or off. While on, when the phone is out of reach for a while (30 seconds by default, so a Wi-Fi dropout doesn't count), HubDeck switches to a profile you name and locks the screen; when the phone is back, it switches back. It stays on across restarts and works while its key is on another page. |
-| **Send a text** | Sends a fixed SMS, like "On my way", to one number. Press once to arm it ("Press again to send"), again within 3 seconds to send. |
+| **Send clipboard to phone** | Press to put the text you copied on the computer onto the phone's clipboard. Text only: KDE Connect gives a phone no pictures or files this way, and the key then says so. |
+| **Phone notifications** | Shows how many notifications the phone has and the newest one that can be dismissed. Press to dismiss the one shown. One that came just as you pressed is only shown; press again to dismiss it. Set "Only from this app" to e.g. `Messages` for an unread-texts key. |
+| **Phone media** | Shows what plays on the phone and is on while it plays. Press to play/pause (or skip). On a knob or the dial, turning sets the phone's media volume or skips tracks. The volume needs a player open on the phone; without one the key says so. |
+| **Away mode** | Press to turn it on or off. While on, when the phone is out of reach for a while (30 seconds by default, so a Wi-Fi dropout doesn't count), HubDeck switches to a profile you name and locks the screen; when the phone is back, it switches back to the profile you were on. It stays on across restarts and works while its key is on another page. The settings that count are those of the key that turned it on. |
+| **Send a text** | Sends a fixed SMS, like "On my way", to one number. Press once to arm it ("Press again to send"), again within 3 seconds to send. The number can be written with spaces, dashes and brackets, but it must be one number. "Sent to phone" means that the phone has it: KDE Connect doesn't say whether the text went out from there. |
 
 Every action has a **Phone** setting: the phone's name as KDE Connect shows it, or blank for the
-first connected phone.
+first connected phone, or a tablet when there is none. A computer paired with KDE Connect is used
+only when you type its name.
 
 ## The Phone dial
 
@@ -112,26 +114,34 @@ While nothing is happening the dial shows a face: the **clock**, the **weather**
 | | Clock and phone faces | Weather face |
 |---|---|---|
 | **Turn** | The job you pick: the computer's volume, the phone's media volume, switching faces, going through messages, scrolling the window under the mouse, or nothing. | Goes through the next 24 hours (or does the dial's usual job, if you prefer). |
-| **Press** | The job you pick: next face, play/pause, or ring the phone. | Shows today, tomorrow and the next three days, then the next face. It can instead open the forecast page, refresh, or do the dial's usual job. |
+| **Press** | The job you pick: next face, play/pause, ring the phone, or nothing. | Shows today, tomorrow and the next three days, then the next face. It can instead open the forecast page, refresh, or do the dial's usual job. |
 
-If messages are waiting, a press shows them first, on any face.
+If messages are waiting, a press shows them first, on any face, unless the weather face is asking
+"Which place?".
 
 Scrolling works as HubDeck's own Scroll does: up and down or left and right, one to ten wheel
 clicks per detent, clockwise up (or right), or the other way round if you prefer, as people pick
 natural scrolling on a touchpad or not. It sends real mouse-wheel clicks through a virtual
-mouse named "KDE Connect dial scroll", which is there while the plugin runs and never moves the
-pointer or clicks.
+mouse named "KDE Connect dial scroll", which is there from the first turn that scrolls until the
+plugin ends, and never moves the pointer or clicks.
+
+HubDeck's "Swap turning and turning while pressed" works with the dial: a turn is a turn, not a
+press.
 
 ### Messages and calls
 
 - **A new message** from the phone takes the screen with its app, sender and text. Turn to go
   through all of them; press to dismiss the one shown, on the phone too. A thin ring shows the
-  time left before the face comes back (10 seconds by default).
+  time left before the face comes back (10 seconds by default). Of a chat, the newest message is
+  always in view. A message that changes is shown again; one that the phone sends silently, as
+  it does with all the old ones when it connects, only counts in the badge.
+- **A press is for what you saw**: when another message, or a call, has come or gone by itself in
+  the last 0.7 seconds, a press dismisses nothing.
 - **A call** takes the screen with the caller's name while the phone rings. A press hides it
   (the phone goes on ringing). A missed call is shown for a moment.
 - **Only some apps**: list them, e.g. `Messages, WhatsApp, Discord`, and only those take the dial.
 
-The dial holds exactly what the phone still has: a message cleared on the phone leaves the dial.
+The dial holds what the phone still has: a message cleared on the phone leaves the dial.
 
 ### The weather's city
 
@@ -140,11 +150,14 @@ name, the dial asks "Which place?": turn to see them, press to pick. The pick is
 pick again, change what you typed. Adding the region or country narrows the list:
 `Springfield, Illinois`, `Paris, France`, `Paris, US`.
 
+When the weather can't be fetched, the last one stays, with "from 21:40" on it once it is old, and
+goes after a day. It is asked for again after a minute, then less often.
+
 ### Look
 
-- **Font**: HubDeck's own (IBM Plex Sans), or Noto Sans, Liberation Sans, Noto Serif, Liberation
-  Serif, Noto Sans Mono or Liberation Mono. A font the computer doesn't have is drawn in HubDeck's
-  own.
+- **Font**: IBM Plex Sans (HubDeck's own letters before 0.3.0, and still in it since), or Noto
+  Sans, Liberation Sans, Noto Serif, Liberation Serif, Noto Sans Mono or Liberation Mono. A font
+  the computer doesn't have is drawn in HubDeck's own.
 - **Colour**: the ring, the badge and the highlights in purple, blue, teal, green, amber, orange,
   red, pink or white.
 - **Colour intensity**: pastel, light, vivid, bold or deep. Pastel is the soft colour the dial
@@ -217,27 +230,44 @@ file, the dial says so.
 
 ## Limits
 
-- **Don't bind a double press on the dial next to Phone dial.** HubDeck (0.2.5) never runs a
-  double press on a control that has a plugin's action, and the dial takes it as two presses.
-- **A hold on the dial also presses it.** What you bound to the hold runs, and so does the dial's
-  press. With a hold bound, the dial's press acts when you let go, not when you push.
+- **In HubDeck 0.2.5 and 0.2.6, don't bind a double press on the dial next to Phone dial.** These
+  never run a double press on a control that has a plugin's action, and the dial takes it as two
+  presses. From 0.2.7 it works.
+- **In HubDeck 0.2.5 and 0.2.6, a hold on the dial also presses it.** What you bound to the hold
+  runs, and so does the dial's press. From 0.2.7 only the hold runs. In every version, with a hold
+  bound, the dial's press acts when you let go, not when you push.
+- **In HubDeck 0.2.5, the push that wakes a dark deck may also press the dial.** HubDeck tells the
+  plugin only that the dial was let go, which looks like a press.
+- **On a knob, or as the dial's hold, Phone dial draws nothing.** Its turns and presses work;
+  messages and calls need the dial's screen.
 - **It can't answer or mute calls.** KDE Connect can't answer calls, and its "Mute Call" button
   is only reachable from its own desktop notification.
-- **It can't know exactly when a call ends.** KDE Connect doesn't announce answered or rejected
-  calls. The key stops flashing when KDE Connect closes its call notification, or after a minute
-  at the latest.
+- **It can't always know when a call ends.** KDE Connect, up to 26.12 at least, doesn't announce
+  answered or rejected calls. The key stops flashing when KDE Connect closes its popup for the
+  call. When you close that popup yourself, or have these popups switched off, the key flashes
+  until a minute has passed.
+- **It doesn't start KDE Connect again.** When KDE Connect is quit, it stays quit, and the keys say
+  that the phone is offline. Only the plugin's own start (HubDeck's start) may start it.
+- **A locked screen can come early after KDE Connect restarts.** With away mode on, the phone then
+  has the time you set (30 seconds by default) to connect again.
 - **There is no city search in the settings.** HubDeck's own weather has a search button there; a
   plugin can't add one, so places are picked on the dial.
 - **A WebP stored sideways shows sideways.** Phones often store a photo turned, with a note to
   show it upright. The plugin follows that note for a JPEG or PNG; a WebP goes to HubDeck as it
   is, and HubDeck's renderer does not read the note.
-- **The background picture is named by its path, not picked.** HubDeck (0.2.5) gives a plugin
-  no setting that opens a file chooser for a picture.
+- **The background picture is named by its path, not picked.** Type or paste it.
 - **A WebP background is not shrunk.** The file goes to HubDeck as it is, which is why it has a
   small size limit. An animated WebP is not taken: save it as a GIF.
 - **A video plays its first 20 seconds, without sound,** at ten pictures a second, and needs
   ffmpeg on the computer.
 - **A HEIC or AVIF photo is not taken.** Save it as a JPEG or PNG.
+- **Colours are taken as ordinary sRGB.** A photo with another colour profile, or an HDR video,
+  can look paler or darker than in other programs.
+- **Two kinds of big photo are refused sooner**: a progressive JPEG, as photo editors save it,
+  above about 22 million pixels, and an interlaced PNG above 8 million. Save it the ordinary way,
+  or smaller.
+- **A photo can wait for a video.** They are read one after the other, so a photo set while a
+  video is still being read may take up to 45 seconds to show.
 - **A JPEG in CMYK colours is not shown.** Those come from print work, not from cameras;
   neither the plugin nor HubDeck's renderer reads them, and the dial says so. Save the picture
   as RGB.
@@ -260,7 +290,14 @@ file, the dial says so.
    grep -h "io.github.catjak.kdeconnect" ~/.local/share/dev.hubdeck.app/logs/hubdeck*.log | tail -n 50
    ```
 
-3. For a problem with the dial, turn on the plugin's debug log, do the thing that fails, and
+3. An error nobody expected is kept in `errors.log`, in the plugin's folder. The file is there only
+   once there has been one:
+
+   ```bash
+   cat ~/.local/share/dev.hubdeck.app/plugins/kdeconnect/errors.log
+   ```
+
+4. For a problem with the dial, turn on the plugin's debug log, do the thing that fails, and
    read the log. The log is on while a file named `debug.txt` (or just `debug`) is in the
    plugin's folder; an empty file will do, made in a file manager or with:
 
@@ -290,7 +327,7 @@ file, the dial says so.
    and the pictures sent to HubDeck since the line before. HubDeck's figures are read from
    `/proc`, on Linux. (`debug.log` is emptied when it passes 1 MB.)
 
-Please include that log when you open an issue.
+Please include these logs when you open an issue.
 
 ## Privacy
 
@@ -320,8 +357,10 @@ see HubDeck's [`docs/PLUGINS.md`](https://github.com/Przemotar/hubdeck/blob/main
 Away mode is remembered in `away.json`, the weather places picked in `places.json` and how each
 background picture was zoomed and moved in `pictures.json`, in the plugin's folder.
 
-The tests run the plugin against a fake HubDeck and a fake KDE Connect daemon on a private
-session bus, so they need no phone. They need `dbus-run-session`, Python 3 and `dbus-next`:
+The tests run the plugin against a fake HubDeck and a fake KDE Connect daemon
+(`test/mock-kdeconnect.py`) on a private session bus, so they need no phone. `test/run.mjs` runs
+all the files, three at a time; `test/bench.mjs` is what the newer ones share. They need
+`dbus-run-session`, Python 3 and `dbus-next`:
 
 ```bash
 pip install dbus-next
@@ -333,6 +372,12 @@ npm install
 
 ```bash
 npm test
+```
+
+Only some of them, by the file's name (`messages`, `actions`, `phones`, `pictures`, `e2e`):
+
+```bash
+npm test -- messages phones
 ```
 
 ## License
