@@ -1615,10 +1615,13 @@ let quitting = false;
 
 /** The pictures sent to HubDeck since the debug log last noted the memory, and their size. */
 const sent = { pictures: 0, bytes: 0 };
+/** The profile HubDeck was last asked to switch to, until it answers that there is none of that name. */
+let profileAsked = "";
 
 function send(message) {
   if (ws.readyState !== WebSocket.OPEN) return;
   if (message.event === "setImage") [sent.pictures, sent.bytes] = [sent.pictures + 1, sent.bytes + message.image.length];
+  if (message.event === "switchProfile") profileAsked = String(message.profile);
   if (message.event === "setTitle" && message.title) message = { ...message, title: label(message.title) };
   // HubDeck can't read a message with half a character in it, and drops all of it
   ws.send(JSON.stringify(message, (_, value) => (typeof value === "string" ? value.toWellFormed() : value)));
@@ -1940,9 +1943,15 @@ ws.onmessage = ({ data }) => {
       for (const resolve of waiting) resolve(m.state);
       break;
     }
-    case "error":
+    case "error": {
+      // something the plugin sent was wrong: in HubDeck's log, as its answer comes to the plugin only
       console.error(m.message);
+      const profile = /profile/.test(m.message) && profileAsked;
+      profileAsked = "";
+      if (profile) log(`HubDeck says: ${m.message} (asked for "${short(profile, 60)}")`);
+      else logOnce(`HubDeck says: ${m.message}`); // once: were it the log line that is wrong, this would go round and round
       break;
+    }
   }
 };
 
