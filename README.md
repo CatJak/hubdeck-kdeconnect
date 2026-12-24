@@ -63,6 +63,11 @@ and ffmpeg 9.0.2. No other distribution, desktop or HubDeck version has been tri
 The plugin's own tests (`npm test`) run it against stand-ins for HubDeck and KDE Connect. They
 show that the plugin does what it is meant to do, not that it works on your system.
 
+Version 0.9.2 was also run against KDE Connect itself, on Ubuntu without a desktop, with a
+program in the phone's place: 23.08.5, 25.12.3, 26.08.3, 26.12.0 and the development version of
+December 2026. Notifications, chats, calls, media, texts, the clipboard, reconnecting and quitting
+KDE Connect worked with each. No real phone took part in that.
+
 ### A video behind the clock for 90 minutes (0.8.0)
 
 A 22-second MP4 of 1280 x 720 played behind the clock for 90 minutes on that computer. The
@@ -93,8 +98,8 @@ figures are from the debug log's `memory:` lines.
 | **Send clipboard to phone** | Press to put the text you copied on the computer onto the phone's clipboard. Text only: KDE Connect gives a phone no pictures or files this way, and the key then says so. |
 | **Phone notifications** | Shows how many notifications the phone has and the newest one that can be dismissed. Press to dismiss the one shown. One that came just as you pressed is only shown; press again to dismiss it. Set "Only from this app" to e.g. `Messages` for an unread-texts key. |
 | **Phone media** | Shows what plays on the phone and is on while it plays. Press to play/pause (or skip). On a knob or the dial, turning sets the phone's media volume or skips tracks. The volume needs a player open on the phone; without one the key says so. |
-| **Away mode** | Press to turn it on or off. While on, when the phone is out of reach for a while (30 seconds by default, so a Wi-Fi dropout doesn't count), HubDeck switches to a profile you name and locks the screen; when the phone is back, it switches back to the profile you were on. It stays on across restarts and works while its key is on another page. The settings that count are those of the key that turned it on. |
-| **Send a text** | Sends a fixed SMS, like "On my way", to one number. Press once to arm it ("Press again to send"), again within 3 seconds to send. The number can be written with spaces, dashes and brackets, but it must be one number. "Sent to phone" means that the phone has it: KDE Connect doesn't say whether the text went out from there. |
+| **Away mode** | Press to turn it on or off. While on, when the phone is out of reach for a while (30 seconds by default from when KDE Connect notices, so a Wi-Fi dropout doesn't count), HubDeck switches to a profile you name and locks the screen; when the phone is back, it switches back to the profile you were on. It stays on across restarts and works while its key is on another page. The settings that count are those of the key that turned it on. |
+| **Send a text** | Sends a fixed SMS, like "On my way", to one number. Press once to arm it ("Press again to send"), again within 3 seconds to send. The number can be written with spaces, dashes and brackets, but it must be one number. "Sent to phone" means that KDE Connect took it for the phone: it doesn't say whether the text went out from there. |
 
 Every action has a **Phone** setting: the phone's name as KDE Connect shows it, or blank for the
 first connected phone, or a tablet when there is none. A computer paired with KDE Connect is used
@@ -246,6 +251,14 @@ file, the dial says so.
   answered or rejected calls. The key stops flashing when KDE Connect closes its popup for the
   call. When you close that popup yourself, or have these popups switched off, the key flashes
   until a minute has passed.
+- **KDE Connect can be late to notice that the phone has left.** A phone that walks out of Wi-Fi
+  says no goodbye. KDE Connect 26.12 noticed after about a minute, and so did 26.08, but only
+  after 16 minutes when something was sent to the phone meanwhile; 25.12 had not after two and a
+  half minutes, and may take up to two hours. Until then the keys show the phone as connected,
+  away mode's delay hasn't begun, and a text is said to be sent though the phone didn't get it.
+- **With two players open on the phone, the media key can show the wrong one.** KDE Connect
+  stays with one player, also when it is paused and another plays. Close the one you don't use,
+  or pick the other in KDE Connect's own window.
 - **It doesn't start KDE Connect again.** When KDE Connect is quit, it stays quit, and the keys say
   that the phone is offline. Only the plugin's own start (HubDeck's start) may start it.
 - **Away mode waits for the phone after a start.** When HubDeck or KDE Connect starts, for example
