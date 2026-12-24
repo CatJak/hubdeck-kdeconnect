@@ -979,6 +979,7 @@ function dialPicture(context, { settings }) {
   const now = Date.now();
   if (d.overlay && d.overlay.until > now) return d.overlay.uri;
   dress(settings);
+  const hour12 = settings?.clock === "12" ? true : settings?.clock === "24" ? false : undefined;
   const id = resolve(settings);
   const p = id ? phone(id) : null;
   const ringing = dialCall(d, p);
@@ -1004,7 +1005,7 @@ function dialPicture(context, { settings }) {
         return draw.places(w.typed, w.choose[d.pick], d.pick, w.choose.length);
       }
       if (!w.current) return draw.weatherNote(w.error, { waiting });
-      return draw.scene(w, d.view, moves(settings) ? (Math.round(now / DIAL_EVERY) * DIAL_EVERY) / 1000 % 3600 : 0.4, { waiting });
+      return draw.scene(w, d.view, moves(settings) ? (Math.round(now / DIAL_EVERY) * DIAL_EVERY) / 1000 % 3600 : 0.4, { waiting, from: now - w.got > WEATHER_OLD ? draw.since(w.got, now, hour12) : "" });
     }
     case "status":
       return draw.status(
@@ -1012,7 +1013,7 @@ function dialPicture(context, { settings }) {
         { waiting },
       );
     default:
-      return draw.clock(new Date(now), { waiting, seconds: moves(settings), hour12: settings?.clock === "12" ? true : settings?.clock === "24" ? false : undefined });
+      return draw.clock(new Date(now), { waiting, seconds: moves(settings), hour12 });
   }
 }
 
@@ -1657,6 +1658,11 @@ function adjustPicture(context, d, settings, ticks) {
 const GEOCODING = process.env.KDC_GEOCODING_URL ?? "https://geocoding-api.open-meteo.com/v1/search";
 const FORECAST = process.env.KDC_FORECAST_URL ?? "https://api.open-meteo.com/v1/forecast";
 const WEATHER_EVERY = 15 * 60_000; // Open-Meteo updates every 15 minutes
+/** Tried again this long after a download failed; twice as long after each further one, up to WEATHER_EVERY. */
+const WEATHER_AGAIN = 60_000;
+/** Weather older than this says from when it is; weather older than a day is not shown. */
+const WEATHER_OLD = 60 * 60_000;
+const WEATHER_GONE = 24 * 60 * 60_000;
 const PLACES_FILE = path.join(STATE_DIR, "places.json");
 const PLACES_KEPT = 50;
 /** What was typed (lower case) -> { name, latitude, longitude }: the place found or picked for it. */
@@ -1669,7 +1675,11 @@ try {
 }
 /** What was typed (lower case) -> { hits, error, at, loading }: a search going on or waiting for a pick. */
 const searches = new Map();
-/** "lat,lon|units" -> { where, current, hours, days, error, at, loading } */
+/**
+ * "lat,lon|units" -> { where, current, hours, days, ahead, got, error, at, failed, loading }: `got`:
+ * when this weather came; `at`: when it was last asked for, and `failed`: how often in a row in vain;
+ * `ahead`: how far the place's clock is ahead of UTC (ms); the hours and days are all that came.
+ */
 const weathers = new Map();
 
 function isPlace(p) {
@@ -1711,9 +1721,19 @@ function weatherFor(settings, again = false) {
   const units = settings?.units === "imperial" ? "imperial" : "metric";
   const key = `${where.latitude},${where.longitude}|${units}`;
   const w = weathers.get(key);
-  if (!w?.loading && (!w || again || Date.now() - w.at > (w.error ? 60_000 : WEATHER_EVERY))) loadWeather(key, where, units);
-  if (w?.current) return { ...w, place };
+  const wait = w?.failed ? Math.min(WEATHER_AGAIN * 2 ** (w.failed - 1), WEATHER_EVERY) : WEATHER_EVERY;
+  if (!w?.loading && (!w || again || Date.now() - w.at > wait)) loadWeather(key, where, units);
+  if (w?.current && Date.now() - w.got < WEATHER_GONE) return { ...w, ...toCome(w), place };
   return w?.error ? { error: w.error, where } : { where };
+}
+
+/** The next 24 hours of this weather, from the current one at the place, and its days from today: it may be some hours old. */
+function toCome({ hours, days, ahead }) {
+  const now = new Date(Date.now() + ahead).toISOString(); // the place's own clock
+  return {
+    hours: hours.filter(([at]) => at.slice(0, 13) >= now.slice(0, 13)).slice(0, 24).map(([at, ...more]) => [at.slice(11, 16), ...more]),
+    days: days.filter(([day]) => day >= now.slice(0, 10)),
+  };
 }
 
 /**
@@ -1771,24 +1791,26 @@ async function loadWeather(key, where, units) {
     const code = (v) => (Number.isInteger(v) ? v : -1);
     if (!Number.isFinite(f.current?.temperature_2m)) throw new Error(typeof f.reason === "string" ? f.reason : "no weather in the answer");
     const current = { temperature: f.current.temperature_2m, code: code(f.current.weather_code), day: f.current.is_day !== 0 };
-    // the hours from the current one on (the answer starts at midnight)
-    const now = String(f.current.time ?? "").slice(0, 13);
-    const times = numbers(f.hourly?.time).map(String);
-    const start = Math.max(0, times.findIndex((x) => x.slice(0, 13) >= now));
-    const hours = times
-      .map((x, i) => [x.slice(11, 16), f.hourly.temperature_2m?.[i], code(f.hourly.weather_code?.[i])])
-      .slice(start, start + 24)
+    // the place's clock, by its time zone; by the time in the answer, which may be a quarter of an
+    // hour behind, when this computer's clock is wrong
+    const zone = f.utc_offset_seconds * 1000;
+    const off = Date.parse(`${f.current.time}Z`) - Date.now();
+    const ahead = (Math.abs(off - zone) < 3_600_000 ? zone : off) || 0;
+    const hours = numbers(f.hourly?.time)
+      .map((x, i) => [String(x), f.hourly.temperature_2m?.[i], code(f.hourly.weather_code?.[i])])
       .filter(([, t]) => Number.isFinite(t));
     const days = numbers(f.daily?.time)
       .map((d, i) => [String(d), f.daily.temperature_2m_min?.[i], f.daily.temperature_2m_max?.[i], code(f.daily.weather_code?.[i])])
       .filter(([, lo, hi]) => Number.isFinite(lo) && Number.isFinite(hi));
-    weathers.set(key, { where, current, hours, days, at: Date.now() });
+    weathers.set(key, { where, current, hours, days, ahead, got: Date.now(), at: Date.now() });
     debug(`weather loaded: ${hours.length} hours, ${days.length} days`);
   } catch (e) {
     logOnce(`weather: ${e.message}`);
     debug(`weather failed: ${e.message}`);
-    // keep showing the last weather if there was one
-    weathers.set(key, { ...old, where, error: old?.current ? undefined : "No weather right now", at: Date.now(), loading: false });
+    // the last weather, if there was one, stays until it is too old. After a long pause the count
+    // starts over: a computer that wakes may just not have its network yet
+    const paused = Date.now() - (old?.at ?? 0) > 2 * WEATHER_EVERY;
+    weathers.set(key, { ...old, where, error: "No weather right now", at: Date.now(), failed: paused ? 1 : (old.failed ?? 0) + 1, loading: false });
   }
   renderAll();
 }

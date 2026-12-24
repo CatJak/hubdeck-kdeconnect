@@ -22,10 +22,11 @@ process.env.DBUS_SESSION_BUS_ADDRESS = await new Promise((r) => bus.stdout.once(
 /** The plugin's clock can be moved: the plugin reads by how much (ms) in a file. */
 let ahead = 0;
 const AHEAD = join(scratch, "ahead");
-function later(ms) {
-  ahead += ms;
+function clock(at) {
+  ahead = at - Date.now();
   writeFileSync(AHEAD, String(ahead));
 }
+const later = (ms) => clock(Date.now() + ahead + ms);
 const MOVED = join(scratch, "moved.cjs");
 writeFileSync(
   MOVED,
@@ -429,6 +430,68 @@ test("a remembered file is replaced as a whole, never written over, and a damage
   }
   await sleep(200);
   assert.deepEqual(readdirSync(damaged).filter((n) => /json./.test(n)), [], "nothing is left beside them");
+});
+
+// ---- how old the weather is ----
+
+const forecasts = { KDC_GEOCODING_URL, KDC_FORECAST_URL, TZ: "UTC", NODE_OPTIONS: `--require ${MOVED}` };
+const EVENING = Date.parse("2027-03-10T21:40:00Z"); // a Wednesday
+const MINUTE = 60_000;
+async function askedAgain(times, what) {
+  const want = weather.asked + times;
+  await until(() => weather.asked >= want, what);
+  await sleep(300);
+  assert.equal(weather.asked, want, what);
+}
+
+test("a weather that did not come is asked for again after a minute, then less often", { env: forecasts, before: async () => (clock(EVENING), Object.assign(weather, { asked: 0, down: false, zone: 0 })) }, async (b) => {
+  b.put("dial", "dial", { face: "weather", place: "Warsaw|52.23|21.01", clock: "24", motion: "no" });
+  await b.shows("dial", "77°");
+  later(14 * MINUTE);
+  await askedAgain(0, "no more than every quarter of an hour while all is well");
+  weather.down = true;
+  later(2 * MINUTE);
+  await askedAgain(1, "after a quarter of an hour");
+  later(61_000);
+  await askedAgain(1, "a minute after the failure");
+  later(61_000);
+  await askedAgain(0, "not after another one");
+  later(60_000);
+  await askedAgain(1, "but after two");
+  // the computer sleeps; the network is not up yet when it wakes
+  later(8 * HOUR);
+  await askedAgain(1, "at once after a long sleep");
+  weather.down = false;
+  later(61_000);
+  await askedAgain(1, "and again after a minute, not after four");
+  await b.shows("dial", "77°");
+  later(14 * MINUTE);
+  await askedAgain(0, "and as seldom as before once it came");
+});
+
+test("weather that is old says from when it is, its hours start now, and after a day it is gone", { env: forecasts, before: async () => (clock(EVENING), Object.assign(weather, { down: false, zone: 9 * 3600 })) }, async (b) => {
+  b.put("dial", "dial", { face: "weather", place: "Tokyo|35.68|139.69", clock: "24", motion: "no" });
+  await b.shows("dial", "77°"); // it is 6:40 on Thursday there
+  weather.down = true;
+  later(50 * MINUTE);
+  await sleep(300);
+  assert.equal(b.words("dial"), "77° / Tokyo · Cloudy");
+  later(20 * MINUTE);
+  await b.shows("dial", "77° / Tokyo · Cloudy / from 21:40");
+  b.turn("dial", 1);
+  await b.shows("dial", "8° / 08:00 · Rain / from 21:40"); // it is 7:50 there
+  later(5 * HOUR);
+  await b.shows("dial", "13° / 13:00 · Rain / from Wed 21:40"); // Thursday here by now
+  later(12 * HOUR);
+  await b.shows("dial", "25° / 01:00 · Rain / from Wed 21:40"); // Friday there: 0:50
+  b.press("dial");
+  await b.shows("dial", "12° / Today · 2° / 12° / from Wed 21:40");
+  later(6 * HOUR);
+  await b.shows("dial", "No weather right now");
+  weather.down = false;
+  later(16 * MINUTE);
+  await b.shows("dial", "°");
+  assert.ok(!b.words("dial").includes("from"), b.words("dial"));
 });
 
 await run();

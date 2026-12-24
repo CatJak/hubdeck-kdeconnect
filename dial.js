@@ -315,13 +315,23 @@ function placed(place, word) {
   return `${cut(place, UNDER_MIN, max - width(` · ${word}`, UNDER_MIN))} · ${word}`;
 }
 
+/** "from 21:40", with the day when that was not today: for weather that is some hours old. */
+function since(at, now, hour12) {
+  const [then, today] = [new Date(at), new Date(now)];
+  const day = then.toDateString() === today.toDateString() ? "" : `${then.toLocaleDateString("en", { weekday: "short" })} `;
+  return `from ${day}${then.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12 })}`;
+}
+
+/** Those words, small, below everything else. */
+const aged = (from) => line(224, 11, "#c7d3e6", from, { min: 9, margin: 8 });
+
 /**
  * The weather as a scene: the sky of the weather code, day or night, moving with t (seconds).
  * w: { place, current: { temperature, code, day }, hours: [[hh:mm, temperature, code]],
  * days: [[date, low, high, code]] }. view: { hour (0 = now), mode: 0 hours, 1 today, 2 tomorrow,
- * 3 three days }.
+ * 3 three days }. `from`: for weather that is not of now, when it is from (see since()).
  */
-function scene(w, view = { hour: 0, mode: 0 }, t = 0.4, { waiting = 0 } = {}) {
+function scene(w, view = { hour: 0, mode: 0 }, t = 0.4, { waiting = 0, from = "" } = {}) {
   const now = w.current;
   const days = w.days ?? [];
   const hours = w.hours ?? [];
@@ -333,7 +343,7 @@ function scene(w, view = { hour: 0, mode: 0 }, t = 0.4, { waiting = 0 } = {}) {
       body += line(y, 19, "#ffffff", `${dayName(date, i)} ${deg(lo)} / ${deg(hi)}`, { min: 14 });
       body += line(y + 17, 12, "#9fb3d1", skyWord(code));
     });
-    return svg(body + badge(waiting), `<rect width="${SIZE}" height="${SIZE}" fill="#121a2a"/>`);
+    return svg(body + aged(from) + badge(waiting), `<rect width="${SIZE}" height="${SIZE}" fill="#121a2a"/>`);
   }
   let code = now.code;
   let temp = deg(now.temperature);
@@ -408,7 +418,7 @@ function scene(w, view = { hour: 0, mode: 0 }, t = 0.4, { waiting = 0 } = {}) {
   // a little higher than HubDeck's own, where the round screen is wider: room for a long place
   body += text(C, 184, 40, "#ffffff", temp);
   body += line(UNDER_Y, 14, "#c7d3e6", under, { min: UNDER_MIN, margin: UNDER_MARGIN });
-  return svg(body + badge(waiting), sky);
+  return svg(body + aged(from) + badge(waiting), sky);
 }
 
 /** The weather face when there is no weather to draw: `why` says what to do, or it is loading. */
@@ -527,4 +537,4 @@ function notice(s, title = "") {
   return svg(paragraph(s, y, 19, FG, 3, 25, 22));
 }
 
-module.exports = { use, look, FAMILIES, COLORS, INTENSITIES, BACKGROUNDS, DARKEN, frame, framing, clock, scene, weatherNote, places, status, message, call, value, notice, skyWord, age, clean, cut, room };
+module.exports = { use, look, FAMILIES, COLORS, INTENSITIES, BACKGROUNDS, DARKEN, frame, framing, clock, since, scene, weatherNote, places, status, message, call, value, notice, skyWord, age, clean, cut, room };
