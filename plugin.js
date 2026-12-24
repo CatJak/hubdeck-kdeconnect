@@ -7,7 +7,7 @@
 "use strict";
 
 const { execFile, spawn } = require("node:child_process");
-const { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = require("node:fs");
+const { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } = require("node:fs");
 const { readFile, stat } = require("node:fs/promises");
 const { homedir } = require("node:os");
 const path = require("node:path");
@@ -1821,9 +1821,31 @@ async function fetchJson(url) {
   return r.json();
 }
 
+/** Which time zone the computer is in: where /etc/localtime leads, or, where that is a copy and no link, when it was put there. */
+function zoneNow() {
+  try {
+    return `${realpathSync("/etc/localtime")} ${statSync("/etc/localtime").mtimeMs}`;
+  } catch {
+    return "";
+  }
+}
+const ZONE_LOOK_EVERY = 60_000;
+let [zone, zoneLooked] = [zoneNow(), Date.now()];
+
+/** Node reads the time zone once and keeps it: after a journey the clock would show the time at home. Deleting TZ makes it read the zone again. */
+function followZone() {
+  zoneLooked = Date.now();
+  if (process.env.TZ) return; // the user gave HubDeck a zone of its own
+  const now = zoneNow();
+  if (now === zone) return;
+  zone = now;
+  delete process.env.TZ;
+}
+
 // the clock, the sky moving, the pop-up running out, the volume ring fading; a moving picture
 // has a clock of its own, which is started here when there is one to play
 setInterval(() => {
+  if (Math.abs(Date.now() - zoneLooked) >= ZONE_LOOK_EVERY) followZone();
   if (!movingTimer) playMoving();
   for (const [context, { action }] of controls) if (action === "dial") renderDial(context);
 }, DIAL_EVERY);

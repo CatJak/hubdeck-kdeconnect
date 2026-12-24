@@ -27,6 +27,8 @@ function clock(at) {
   writeFileSync(AHEAD, String(ahead));
 }
 const later = (ms) => clock(Date.now() + ahead + ms);
+const ZONE = join(scratch, "zone");
+writeFileSync(ZONE, "UTC");
 const MOVED = join(scratch, "moved.cjs");
 writeFileSync(
   MOVED,
@@ -40,6 +42,15 @@ writeFileSync(
     constructor(...of) { if (of.length) super(...of); else super(Real.now() + ahead); }
     static now() { return Real.now() + ahead; }
   };
+  // the computer's time zone, which a test can't change, is what a file says; Node reads it once, and again when TZ is deleted
+  const fs = require("node:fs");
+  const zone = () => readFileSync(${JSON.stringify(ZONE)}, "utf8");
+  const [realpath, env] = [fs.realpathSync, process.env];
+  fs.realpathSync = (file, ...more) => (file === "/etc/localtime" ? "/usr/share/zoneinfo/" + zone() : realpath(file, ...more));
+  process.env = new Proxy(env, {
+    get: (_, name) => (name === "TZ" ? undefined : env[name]),
+    deleteProperty: (_, name) => (name === "TZ" ? (env.TZ = zone()) : delete env[name]) || true,
+  });
 `,
 );
 
@@ -492,6 +503,17 @@ test("weather that is old says from when it is, its hours start now, and after a
   later(16 * MINUTE);
   await b.shows("dial", "°");
   assert.ok(!b.words("dial").includes("from"), b.words("dial"));
+});
+
+test("the clock follows the computer to another time zone", { env: forecasts, before: async () => clock(EVENING) }, async (b) => {
+  b.put("dial", "dial", { clock: "24", motion: "no" });
+  await b.shows("dial", "21:40 / Wednesday");
+  writeFileSync(ZONE, "Asia/Tokyo");
+  later(MINUTE);
+  await b.shows("dial", "06:41 / Thursday");
+  writeFileSync(ZONE, "UTC");
+  later(MINUTE);
+  await b.shows("dial", "21:42 / Wednesday");
 });
 
 await run();
