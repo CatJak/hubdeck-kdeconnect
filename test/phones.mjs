@@ -230,7 +230,10 @@ test("a look that fails is tried again soon, and one alone does not say offline"
   assert.equal(b.titles["keys.9"], "Away mode\non");
 });
 
-test("KDE Connect hanging for some seconds changes nothing on the keys", { bin: { busctl } }, async (b) => {
+// a program may take a quarter of the time the plugin gives it, 2 s instead of 8
+const IMPATIENT = join(scratch, "impatient.cjs");
+writeFileSync(IMPATIENT, 'const c = require("node:child_process"), real = c.execFile; c.execFile = (program, args, how, done) => real(program, args, { ...how, timeout: how.timeout / 4 }, done);\n');
+test("KDE Connect hanging for some seconds changes nothing on the keys", { bin: { busctl }, env: { NODE_OPTIONS: `--require ${IMPATIENT}` } }, async (b) => {
   b.put("keys.1", "battery");
   await b.title("keys.1", "80%");
   await settled(b);
@@ -240,7 +243,7 @@ test("KDE Connect hanging for some seconds changes nothing on the keys", { bin: 
   try {
     process.kill(Number(asked(b, "monitor").at(-1).split(" ")[0])); // its restart is followed by a look
     await until(() => asked(b, "deviceNames").length > before, "a look");
-    await sleep(8600); // no answer after 8 s: given up
+    await sleep(2600); // no answer after 2 s: given up
   } finally {
     b.mock.kill("SIGCONT");
   }
