@@ -23,6 +23,57 @@ process.on("exit", () => (videos.stop(), scrolling.stop())); // an ffmpeg at wor
 /** Where away mode, the picked weather places and the pictures' framing are remembered. */
 const STATE_DIR = process.env.KDC_STATE_DIR || __dirname;
 
+// ---------- errors nobody expected ----------
+//
+// One goes on record where it can be found afterwards, whether the debug log is on or not: in
+// HubDeck's log, and with all its details in errors.log next to the remembered places. The plugin
+// goes on after it: HubDeck starts a plugin that ended again, but only about five times in a row.
+
+const ERRORS_FILE = path.join(STATE_DIR, "errors.log");
+const ERRORS_FILE_MAX = 100_000;
+/** The errors on record, so that one that comes back again and again is noted once. */
+const wrongs = new Set();
+/** True once HubDeck has the plugin: an error before that means it can't start. */
+let started = false;
+
+/** `what`: what the plugin was doing. */
+function wentWrong(what, e) {
+  const why = `${what}: ${e?.message ?? e}`;
+  if (wrongs.has(why)) return;
+  if (wrongs.size >= 200) wrongs.clear(); // not a list that grows for ever
+  wrongs.add(why);
+  console.error(`${what}:`, e);
+  const line = `${new Date().toISOString()} version ${require("./manifest.json").version}, node ${process.version}: ${what}: ${e?.stack ?? e}\n`;
+  try {
+    if (existsSync(ERRORS_FILE) && statSync(ERRORS_FILE).size > ERRORS_FILE_MAX) writeFileSync(ERRORS_FILE, "");
+    appendFileSync(ERRORS_FILE, line);
+  } catch {
+    // the folder cannot be written: HubDeck's log still has it
+  }
+  try {
+    const where = /[\w-]+\.c?js:\d+/.exec(e?.stack ?? "")?.[0];
+    log(`${why}${where ? ` (${where})` : ""}; more in errors.log in the plugin's folder`);
+    debugFile(`${what}: ${e?.stack ?? e}`);
+  } catch {
+    // the plugin has only begun: there is no connection yet
+  }
+}
+
+/** Does something nobody waits for: an error in it goes on record and ends nothing else. */
+async function go(what, work) {
+  try {
+    await work();
+  } catch (e) {
+    wentWrong(what, e);
+  }
+}
+
+process.on("unhandledRejection", (e) => wentWrong("unexpected error", e));
+process.on("uncaughtException", (e) => {
+  wentWrong("unexpected error", e);
+  if (!started) setTimeout(() => process.exit(1), 200); // HubDeck starts it again; what was said gets there first
+});
+
 const SERVICE = "org.kde.kdeconnect";
 const ROOT = "/modules/kdeconnect";
 const IFACE = "org.kde.kdeconnect.device";
@@ -1517,16 +1568,6 @@ function weatherPeek(settings) {
   return s.error ? "search-error" : "unknown";
 }
 
-/** While the log is on, what ends the plugin is put on record. */
-const crashes = ["uncaughtException", "unhandledRejection"].map((what) => [
-  what,
-  (e) => {
-    // the plugin ends as it would without this, and HubDeck starts it again; the reason is on record
-    debugFile(`${what}: ${e?.stack ?? e}`);
-    console.error(e);
-    process.exit(1);
-  },
-]);
 const debugStarted = () => `version ${require("./manifest.json").version}, node ${process.version}, pid ${process.pid}`;
 
 // How much memory and processor the plugin and HubDeck take: noted when the log starts and
@@ -1607,14 +1648,12 @@ function memoryNote() {
   [sent.pictures, sent.bytes] = [0, 0];
   debug(`memory: ${parts.join("; ")}`);
 }
-if (DEBUG) for (const [what, record] of crashes) process.on(what, record);
 // the debug file made or deleted while the plugin runs
 setInterval(() => {
   const asked = debugAsked();
   if (asked === DEBUG) return;
   if (asked) {
     DEBUG = true;
-    for (const [what, record] of crashes) process.on(what, record);
     debug(`debug log switched on: ${debugStarted()}; it is written to debug.log in the plugin's folder`);
     // what was read before the log was on
     for (const entry of pictureFiles.values()) if (entry.said) debug(`background picture, read earlier: ${entry.said}`);
@@ -1622,7 +1661,6 @@ setInterval(() => {
   } else {
     debug("debug log switched off");
     DEBUG = false;
-    for (const [what, record] of crashes) process.off(what, record);
   }
 }, DEBUG_LOOK_EVERY);
 
@@ -1642,6 +1680,7 @@ ws.onopen = () => {
   startMonitor();
   refreshPhones();
   setInterval(refreshPhones, 60_000); // in case a change went unannounced
+  started = true;
 };
 
 /** Dials whose press came as a keyDown and whose keyUp is still to come. */

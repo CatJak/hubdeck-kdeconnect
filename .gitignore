@@ -2,6 +2,7 @@ node_modules/
 away.json
 places.json
 debug.log
+errors.log
 debug
 debug.txt
 pictures.json
