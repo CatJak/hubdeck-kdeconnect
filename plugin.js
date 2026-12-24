@@ -399,7 +399,7 @@ function startMonitor() {
   child.stderr.on("data", (d) => logOnce(`busctl monitor: ${String(d).trim()}`));
   child.on("error", (e) => {
     logOnce(`cannot run busctl: ${e.message}`);
-    end(MONITOR_AGAIN.at(-1)); // it is not there: no use in trying often
+    end(e.code === "ENOENT" ? MONITOR_AGAIN.at(-1) : undefined); // not there at all: no use in trying often
   });
   child.on("exit", () => end());
 }

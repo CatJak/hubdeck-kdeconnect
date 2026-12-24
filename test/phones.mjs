@@ -71,9 +71,28 @@ while has hold "$@"; do sleep 0.02; done
 echo "$answer"; echo "$$ told it" >> "$HOME/busctl.log"
 exit $code
 `;
+/** The same, and every letter of more than a byte that the listener hears comes in two pieces. */
+const torn = busctl.replace(
+  "has() {",
+  `case "$*" in *monitor*)
+  busctl "$@" | python3 -Iuc '
+import os, time
+while b := os.read(0, 1):
+    os.write(1, b)
+    if b[0] > 127: time.sleep(0.03)
+'
+  exit ;;
+esac
+has() {`,
+);
 const asked = (b, words) => b.read("busctl.log").split("\n").filter((l) => l.includes(words));
 const put = (b, name, text) => writeFileSync(join(b.dir, name), text);
 const drop = (b, name) => rmSync(join(b.dir, name), { force: true });
+/** Waits until what follows the plugin's start is over: its first look, and one more when it hears the bus. */
+async function settled(b) {
+  await until(() => asked(b, "deviceNames").length > 1, "the looks at the start");
+  for (let before = ""; before !== (before = b.read("busctl.log")); ) await sleep(300);
+}
 /** The titles a key has shown since `from` (an index into b.sent), one after the other. */
 const titles = (b, context, from = 0) => b.sent.slice(from).filter((m) => m.event === "setTitle" && m.context === context).map((m) => m.title);
 
@@ -119,7 +138,7 @@ test("a burst of signals leads to one look at a time, and few of them", { bin: {
   b.put("keys.1", "battery");
   b.put("keys.8", "media");
   await b.title("keys.1", "80%");
-  await sleep(600); // what follows the start is over
+  await settled(b);
   const before = asked(b, "deviceNames").length;
   put(b, "hold", "deviceNames");
   b.phone("storm 30");
@@ -145,7 +164,7 @@ test("what a signal said is not overwritten by a read that began before it", { b
   b.put("dial", "dial", { face: "status" });
   await b.title("keys.1", "80%");
   await b.shows("dial", "LTE");
-  await sleep(600);
+  await settled(b);
   for (const [what, signal, seen] of [["device.battery", "battery 42 1", () => b.titles["keys.1"] === "42%\nCharging"], ["device.connectivity_report", "signal 5G 4", () => b.words("dial").includes("5G")]]) {
     const before = asked(b, "has its answer").length;
     const told = asked(b, "told it").length;
@@ -189,7 +208,7 @@ test("a look that fails is tried again soon, and one alone does not say offline"
   await b.title("keys.1", "80%");
   b.press("keys.9");
   await b.title("keys.9", "Away mode\non");
-  await sleep(600);
+  await settled(b);
   // one fails
   let from = b.sent.length;
   let before = asked(b, "deviceNames").length;
@@ -213,7 +232,7 @@ test("a look that fails is tried again soon, and one alone does not say offline"
 test("KDE Connect hanging for some seconds changes nothing on the keys", { bin: { busctl } }, async (b) => {
   b.put("keys.1", "battery");
   await b.title("keys.1", "80%");
-  await sleep(600);
+  await settled(b);
   const from = b.sent.length;
   const before = asked(b, "deviceNames").length;
   b.mock.kill("SIGSTOP");
@@ -232,7 +251,7 @@ test("KDE Connect hanging for some seconds changes nothing on the keys", { bin: 
 test("the listener that ends is replaced at once, and what it missed is looked up", { bin: { busctl } }, async (b) => {
   b.put("keys.1", "battery");
   await b.title("keys.1", "80%");
-  await sleep(600);
+  await settled(b);
   for (const charge of [33, 34]) {
     const listener = asked(b, "monitor").length;
     process.kill(Number(asked(b, "monitor").at(-1).split(" ")[0]));
@@ -242,32 +261,21 @@ test("the listener that ends is replaced at once, and what it missed is looked u
   }
 });
 
-// every letter of more than a byte comes in two pieces
-const torn = `#!/bin/sh
-PATH=\${PATH#*:}
-case "$*" in *monitor*) ;; *) exec busctl "$@" ;; esac
-busctl "$@" | python3 -Iuc '
-import os, time
-while b := os.read(0, 1):
-    os.write(1, b)
-    if b[0] > 127: time.sleep(0.03)
-'
-`;
 test("letters of several bytes arrive whole, also when the listener's output is cut in them", { bin: { busctl: torn } }, async (b) => {
   b.put("keys.2", "calls");
-  await sleep(600);
+  await settled(b);
   b.phone("ring Żółć");
   await until(() => b.titles["keys.2"]?.startsWith("Calling"), "the call");
   assert.equal(b.titles["keys.2"], "Calling\nŻółć");
 });
 
-// long waits in the plugin take a twentieth of their time (but not how long a program may take)
+// long waits in the plugin take a fortieth of their time (but not how long a program may take)
 const HURRY = join(scratch, "hurry.cjs");
-writeFileSync(HURRY, "const real = setTimeout; globalThis.setTimeout = (f, ms, ...more) => real(f, ms >= 5000 ? ms / 20 : ms, ...more);\n");
+writeFileSync(HURRY, "const real = setTimeout; globalThis.setTimeout = (f, ms, ...more) => real(f, ms >= 5000 ? ms / 40 : ms, ...more);\n");
 test("without busctl the log says so once, and it is found once it is there", { env: { PATH: join(scratch, "none"), NODE_OPTIONS: `--require ${HURRY}` } }, async (b) => {
   b.put("keys.1", "battery");
   await b.title("keys.1", "Phone\noffline");
-  await sleep(4000);
+  await sleep(2500); // it has been tried again by now
   const said = b.logs.filter((l) => /busctl/.test(l));
   assert.equal(said.length, 1, JSON.stringify(said));
   mkdirSync(join(scratch, "none"), { recursive: true });
@@ -290,7 +298,7 @@ const awayOn = async (b, settings) => {
   await b.title("keys.9", "Away mode\noff");
   b.press("keys.9");
   await b.title("keys.9", "Away mode\non");
-  await sleep(200); // the plugin asks where the key is
+  await until(() => remembered(b).key?.profile, "the plugin to know where the key is");
 };
 const switches = (b, want, ms) => until(() => b.switched.join() === want, () => `the switches ${want}; there were ${b.switched.join()}`, ms);
 const locked = (b) => b.read("loginctl.log").includes("lock-session");
