@@ -2,9 +2,8 @@
 // mode, the remembered files, the weather's age and the clock's time zone.
 
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { existsSync, linkSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { mkdirSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +18,29 @@ writeFileSync(join(scratch, "dbus-1", "services", "org.kde.kdeconnect.service"),
 const bus = spawn("dbus-daemon", ["--session", "--nofork", "--print-address"], { env: { ...process.env, XDG_DATA_DIRS: `${scratch}:/usr/local/share:/usr/share` }, stdio: ["ignore", "pipe", "ignore"] });
 process.on("exit", () => (bus.kill(), rmSync(scratch, { recursive: true, force: true })));
 process.env.DBUS_SESSION_BUS_ADDRESS = await new Promise((r) => bus.stdout.once("data", (d) => r(String(d).trim())));
+
+/** The plugin's clock can be moved: the plugin reads by how much (ms) in a file. */
+let ahead = 0;
+const AHEAD = join(scratch, "ahead");
+function later(ms) {
+  ahead += ms;
+  writeFileSync(AHEAD, String(ahead));
+}
+const MOVED = join(scratch, "moved.cjs");
+writeFileSync(
+  MOVED,
+  `const { readFileSync } = require("node:fs");
+  const Real = Date;
+  let ahead = 0;
+  const look = () => { try { ahead = Number(readFileSync(${JSON.stringify(AHEAD)}, "utf8")); } catch {} };
+  look();
+  setInterval(look, 20).unref();
+  globalThis.Date = class extends Real {
+    constructor(...of) { if (of.length) super(...of); else super(Real.now() + ahead); }
+    static now() { return Real.now() + ahead; }
+  };
+`,
+);
 
 /**
  * busctl, with a list of what it was asked in busctl.log. A file `fail` with some words in it
@@ -355,6 +377,58 @@ test("a phone back before HubDeck has said where it is leaves the deck as it is"
   assert.equal(b.titles["keys.9"], "Away mode\non");
   assert.deepEqual(b.switched, []);
   assert.equal(remembered(b).gone, false);
+});
+
+// ---- the weather ----
+
+/** A stand-in for Open-Meteo: how it answers can be changed, and the forecasts asked for are counted. */
+const weather = { asked: 0, down: false, zone: 0 };
+/** The time in a place that is `zone` seconds ahead of UTC, as Open-Meteo writes it: "2026-12-13T14:15". */
+const there = (at) => new Date(at + weather.zone * 1000).toISOString().slice(0, 16);
+const HOUR = 3_600_000;
+const server = createServer((req, res) => {
+  res.setHeader("content-type", "application/json");
+  if (req.url.startsWith("/search")) return res.end(JSON.stringify({ results: [{ name: "Warsaw", country: "Poland", latitude: 52.23, longitude: 21.01 }] }));
+  weather.asked++;
+  if (weather.down) return res.writeHead(503).end("{}");
+  // the hours and days of three days from midnight there; the temperature of an hour is its number
+  const now = Date.now() + ahead;
+  const midnight = Date.parse(`${there(now).slice(0, 10)}T00:00Z`) - weather.zone * 1000;
+  const [hours, days] = [[...Array(72)].map((_, i) => there(midnight + i * HOUR)), [0, 1, 2].map((i) => there(midnight + i * 24 * HOUR).slice(0, 10))];
+  res.end(
+    JSON.stringify({
+      utc_offset_seconds: weather.zone,
+      current: { time: there(Math.floor(now / 900_000) * 900_000), temperature_2m: 77, weather_code: 3, is_day: 1 },
+      hourly: { time: hours, temperature_2m: hours.map((_, i) => i), weather_code: hours.map(() => 61) },
+      daily: { time: days, temperature_2m_min: [1, 2, 3], temperature_2m_max: [11, 12, 13], weather_code: [3, 61, 71] },
+    }),
+  );
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const [KDC_GEOCODING_URL, KDC_FORECAST_URL] = ["search", "forecast"].map((what) => `http://127.0.0.1:${server.address().port}/${what}`);
+
+// ---- the remembered files ----
+
+const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const damaged = mkdtempSync(join(scratch, "damaged-"));
+for (const name of ["away", "places", "pictures"]) {
+  writeFileSync(join(damaged, `${name}.json`), '{ "half": {"');
+  linkSync(join(damaged, `${name}.json`), join(damaged, `${name}.old`)); // the same file under a second name
+}
+writeFileSync(join(damaged, "pixel.png"), Buffer.from(PIXEL, "base64"));
+test("a remembered file is replaced as a whole, never written over, and a damaged one starts fresh", { state: damaged, env: { KDC_GEOCODING_URL, KDC_FORECAST_URL } }, async (b) => {
+  await awayOn(b, {}); // off at first: the damaged file was left alone
+  b.put("dial", "dial", { face: "weather", place: "Warsaw" });
+  await b.shows("dial", "Warsaw");
+  b.put("knobs.1", "dial", { picture: join(damaged, "pixel.png"), adjust: "zoom" });
+  await until(() => b.images["knobs.1"]?.includes("<image"), "the picture");
+  b.turn("knobs.1", 4);
+  for (const [name, has] of [["away", "phoneId"], ["places", "warsaw"], ["pictures", join(damaged, "pixel.png")]]) {
+    await until(() => b.read(`${name}.json`).startsWith("{\n") && has in JSON.parse(b.read(`${name}.json`)), `${name}.json to be written`);
+    assert.equal(b.read(`${name}.old`), '{ "half": {"', `${name}.json was written over in place`);
+  }
+  await sleep(200);
+  assert.deepEqual(readdirSync(damaged).filter((n) => /json./.test(n)), [], "nothing is left beside them");
 });
 
 await run();

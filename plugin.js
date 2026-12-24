@@ -7,7 +7,7 @@
 "use strict";
 
 const { execFile, spawn } = require("node:child_process");
-const { appendFileSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } = require("node:fs");
+const { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = require("node:fs");
 const { readFile, stat } = require("node:fs/promises");
 const { homedir } = require("node:os");
 const path = require("node:path");
@@ -23,6 +23,21 @@ process.on("exit", () => (videos.stop(), scrolling.stop())); // an ffmpeg at wor
 
 /** Where away mode, the picked weather places and the pictures' framing are remembered. */
 const STATE_DIR = process.env.KDC_STATE_DIR || __dirname;
+
+/**
+ * Writes one of these files: whole and beside the old one first, then in its place, so a crash or
+ * a full disk leaves the old one, not half of the new. Throws when it can't be written.
+ */
+function saveState(file, data) {
+  const next = `${file}.new`;
+  try {
+    writeFileSync(next, JSON.stringify(data, null, 2), { flush: true });
+    renameSync(next, file);
+  } catch (e) {
+    rmSync(next, { force: true });
+    throw e;
+  }
+}
 
 // ---------- errors nobody expected ----------
 //
@@ -790,7 +805,7 @@ let daemonUp = false;
 
 function saveAway() {
   try {
-    writeFileSync(AWAY_FILE, JSON.stringify(away, null, 2));
+    saveState(AWAY_FILE, away);
   } catch (e) {
     logOnce(`cannot save away mode: ${e.message}`);
   }
@@ -1608,7 +1623,7 @@ function saveFramings() {
   clearTimeout(framingsTimer);
   framingsTimer = null;
   try {
-    writeFileSync(PICTURES_FILE, JSON.stringify(framings, null, 2));
+    saveState(PICTURES_FILE, framings);
   } catch (e) {
     logOnce(`cannot save the picture's place: ${e.message}`);
   }
@@ -1735,7 +1750,7 @@ function pickPlace(text, hit) {
   for (const old of Object.keys(picks).slice(0, -PLACES_KEPT)) delete picks[old];
   searches.delete(typed);
   try {
-    writeFileSync(PLACES_FILE, JSON.stringify(picks, null, 2));
+    saveState(PLACES_FILE, picks);
     debug(`place picked and saved (${Object.keys(picks).length} remembered)`);
   } catch (e) {
     logOnce(`cannot save the place: ${e.message}`);
