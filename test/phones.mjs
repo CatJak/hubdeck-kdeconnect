@@ -399,6 +399,40 @@ test("KDE Connect stopping while the phone is out of reach is not taken for its 
   assert.ok(!locked(b));
 });
 
+test("after KDE Connect or HubDeck starts, away mode waits until the phone was there once", {}, async (b) => {
+  const quiet = async (when) => {
+    await sleep(1800); // more than the delay and a look
+    assert.equal(b.titles["keys.9"], "Away mode\non", when);
+    assert.ok(!locked(b), `${when}: the screen is not locked`);
+  };
+  await awayOn(b, { profile: "Away", delay: 1 });
+  // KDE Connect restarts, and the phone is slow to connect again
+  await b.stopDaemon();
+  await b.startDaemon();
+  b.phone("reachable 0");
+  await b.title("keys.1", "Phone\noffline");
+  await quiet("KDE Connect restarted");
+  b.phone("reachable 1");
+  await b.title("keys.1", "80%");
+  // so does HubDeck, with the phone out of reach
+  b.plugin.kill("SIGKILL");
+  await until(() => b.exits.length, "the plugin's end");
+  b.phone("reachable 0");
+  await b.startPlugin();
+  show(b, "p-main", { profile: "Away", delay: 1 });
+  b.put("keys.1", "battery");
+  await b.title("keys.1", "Phone\noffline");
+  await quiet("HubDeck restarted");
+  // once it was there, its leaving counts as ever
+  b.phone("reachable 1");
+  await b.title("keys.1", "80%");
+  b.phone("reachable 0");
+  await switches(b, "Away");
+  await until(() => locked(b), "the screen to be locked");
+  b.phone("reachable 1");
+  await switches(b, "Away,p-main");
+});
+
 test("away mode returns also when the phone came back while HubDeck was closed", {}, async (b) => {
   await awayOn(b, { profile: "Away", delay: 1 });
   b.phone("leave");

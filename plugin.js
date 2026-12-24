@@ -229,6 +229,7 @@ async function lookAtPhones() {
     daemonUp = false;
     const owner = await ownerNow();
     running = owner !== "" && e.code !== "ENOENT"; // without busctl nothing can be told
+    if (!running) awaySeen = false;
     // one slow answer is not the phone leaving: it takes two in a row, or KDE Connect not running
     if (!running || unanswered) {
       if (phones.size) log(`KDE Connect not reachable: ${e.message}`);
@@ -507,6 +508,7 @@ function onBusMessage(m) {
   if (m.type !== "signal") return;
   if (m.member === "NameOwnerChanged") {
     for (const each of known.keys()) forgetPhone(each);
+    awaySeen = false;
     return void refreshPhones();
   }
   const [, id, plugin, noteId] = (m.path ?? "").match(/^\/modules\/kdeconnect\/devices\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+))?$/) ?? [];
@@ -965,6 +967,11 @@ try {
 let awayTimer = null;
 /** True once KDE Connect has answered: its daemon being down is not the phone leaving. */
 let daemonUp = false;
+/**
+ * True once the phone was connected since KDE Connect, or the plugin, started. Until then its
+ * absence is not its leaving: it may only be slow to connect again, with its owner at the desk.
+ */
+let awaySeen = false;
 
 function saveAway() {
   try {
@@ -989,6 +996,7 @@ function awayPress(context, settings) {
       away.on = false;
       return notice(context, "No phone\nconnected");
     }
+    awaySeen = true;
     away.key = { context, profile: null };
     awayKeyIn(away.key);
   } else {
@@ -1033,13 +1041,14 @@ async function awayKeySeen(context, settings) {
 /** Called whenever the connected phones were looked up. */
 function awayCheck() {
   if (!away.on || !away.phoneId) return;
-  if (!daemonUp) {
-    // not known where the phone is: its time starts again once KDE Connect answers
+  const here = daemonUp && phones.has(away.phoneId);
+  awaySeen ||= here;
+  if (!daemonUp || !awaySeen) {
+    // not known where the phone is: its time starts again once KDE Connect answers, and the phone was there
     clearTimeout(awayTimer);
     awayTimer = null;
     return;
   }
-  const here = phones.has(away.phoneId);
   if (here) {
     clearTimeout(awayTimer);
     awayTimer = null;
@@ -1065,7 +1074,7 @@ function hubdeckState() {
 
 async function goAway() {
   awayTimer = null;
-  if (!away.on || !daemonUp || phones.has(away.phoneId)) return;
+  if (!away.on || !daemonUp || !awaySeen || phones.has(away.phoneId)) return;
   away.gone = true;
   away.before = null;
   saveAway();

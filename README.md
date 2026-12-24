@@ -248,8 +248,10 @@ file, the dial says so.
   until a minute has passed.
 - **It doesn't start KDE Connect again.** When KDE Connect is quit, it stays quit, and the keys say
   that the phone is offline. Only the plugin's own start (HubDeck's start) may start it.
-- **A locked screen can come early after KDE Connect restarts.** With away mode on, the phone then
-  has the time you set (30 seconds by default) to connect again.
+- **Away mode waits for the phone after a start.** When HubDeck or KDE Connect starts, for example
+  after you log in, away mode does nothing until the phone has connected once. So it doesn't lock
+  the screen while the phone is only slow to connect, and it doesn't lock it either when the phone
+  isn't there at all.
 - **There is no city search in the settings.** HubDeck's own weather has a search button there; a
   plugin can't add one, so places are picked on the dial.
 - **A WebP stored sideways shows sideways.** Phones often store a photo turned, with a note to
