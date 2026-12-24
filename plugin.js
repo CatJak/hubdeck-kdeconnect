@@ -391,11 +391,13 @@ function render(context) {
   const control = controls.get(context);
   if (!control) return;
   if (control.action === "dial") return renderDial(context);
-  const now = look(context, control);
-  const before = shown.get(context);
-  if (before?.title !== now.title) send({ event: "setTitle", context, title: now.title });
-  if (before?.state !== now.state) send({ event: "setState", context, state: now.state });
-  shown.set(context, now);
+  drawing(context, () => {
+    const now = look(context, control);
+    const before = shown.get(context);
+    if (before?.title !== now.title) send({ event: "setTitle", context, title: now.title });
+    if (before?.state !== now.state) send({ event: "setState", context, state: now.state });
+    shown.set(context, now);
+  });
 }
 
 function renderAll() {
@@ -409,6 +411,15 @@ function renderAll() {
   for (const context of controls.keys()) render(context);
 }
 let blinkTimer = null;
+
+/** Draws one control. One that can't be drawn keeps what it shows: the others and the plugin go on. */
+function drawing(context, draws) {
+  try {
+    draws();
+  } catch (e) {
+    wentWrong(`${controls.get(context)?.action} on ${context} can't be drawn`, e);
+  }
+}
 
 function notice(context, text, ms = 2000) {
   notices.set(context, { text, until: Date.now() + ms });
@@ -695,11 +706,13 @@ function dialPicture(context, { settings }) {
 function renderDial(context) {
   const control = controls.get(context);
   if (!control) return;
-  const uri = dialPicture(context, control);
-  if (dialShown.get(context) === uri) return;
-  if (!dialShown.has(context)) send({ event: "setTitle", context, title: "" }); // no label over the picture
-  dialShown.set(context, uri);
-  send({ event: "setImage", context, image: uri });
+  drawing(context, () => {
+    const uri = dialPicture(context, control);
+    if (dialShown.get(context) === uri) return;
+    if (!dialShown.has(context)) send({ event: "setTitle", context, title: "" }); // no label over the picture
+    dialShown.set(context, uri);
+    send({ event: "setImage", context, image: uri });
+  });
 }
 
 /**
@@ -709,8 +722,10 @@ function renderDial(context) {
 function dialOverlay(context, picture, ms = 1500) {
   const d = dials.get(context);
   if (!d) return;
-  dress(controls.get(context)?.settings);
-  d.overlay = { uri: picture(), until: Date.now() + ms };
+  drawing(context, () => {
+    dress(controls.get(context)?.settings);
+    d.overlay = { uri: picture(), until: Date.now() + ms };
+  });
   renderDial(context);
 }
 
