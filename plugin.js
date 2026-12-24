@@ -338,7 +338,25 @@ const armed = new Map();
 const sending = new Set();
 let blinkOn = false;
 
-const short = (s, n = 22) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+/** What a person sees as one character: an emoji, a flag or a letter with its accents is one, and never cut in half. */
+const characters = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+function short(s, n = 22) {
+  if (s.length <= n) return s;
+  let [count, end] = [0, 0];
+  for (const { index } of characters.segment(s)) {
+    if (count === n - 1) end = index;
+    if (++count > n) return s.slice(0, end) + "…";
+  }
+  return s;
+}
+
+/**
+ * A key's words as HubDeck can draw them. It puts values of its own in the place of {time}, {song}
+ * and a few more in a label (its engine/rules.rs), and leaves a name it doesn't know as it is: a
+ * character that takes no room and shows nothing makes each name one of those. A control character
+ * would keep it from drawing any of the keys.
+ */
+const label = (text) => text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "").replaceAll("{", "{\u2060");
 
 function look(context, { action, settings }) {
   const notice = notices.get(context);
@@ -1546,7 +1564,9 @@ const sent = { pictures: 0, bytes: 0 };
 function send(message) {
   if (ws.readyState !== WebSocket.OPEN) return;
   if (message.event === "setImage") [sent.pictures, sent.bytes] = [sent.pictures + 1, sent.bytes + message.image.length];
-  ws.send(JSON.stringify(message));
+  if (message.event === "setTitle" && message.title) message = { ...message, title: label(message.title) };
+  // HubDeck can't read a message with half a character in it, and drops all of it
+  ws.send(JSON.stringify(message, (_, value) => (typeof value === "string" ? value.toWellFormed() : value)));
 }
 
 function log(message) {
