@@ -943,6 +943,8 @@ const within = (v, low, high) => Math.min(high, Math.max(low, v));
 /** file -> { zoom (per cent), x, y (-100..100) }: how the picture was zoomed and moved. */
 let framings = {};
 try {
+/** Milliseconds by a clock that only goes on: the computer's own can be set back, and a moving picture would stand still for as long. */
+const steady = () => performance.now();
   const saved = JSON.parse(readFileSync(PICTURES_FILE, "utf8"));
   for (const [file, f] of Object.entries(saved)) {
     if ([f?.zoom, f?.x, f?.y].every(Number.isFinite)) framings[file] = { zoom: within(Math.round(f.zoom), ZOOM_MIN, ZOOM_MAX), x: within(Math.round(f.x), -100, 100), y: within(Math.round(f.y), -100, 100) };
@@ -1023,6 +1025,11 @@ function dialCut(picture, framing) {
     if (picture.cuts.size >= CUTS_KEPT) picture.cuts.delete(picture.cuts.keys().next().value);
     picture.cuts.set(key, cut);
   }
+    // only now read, or not on a dial for a while: it moves on at once, whatever else the timer waits for
+    if (moves(settings) && steady() >= moving.until) {
+      clearTimeout(movingTimer);
+      movingTimer = setTimeout(playMoving, 0);
+    }
   return cut;
 }
 
@@ -1056,7 +1063,7 @@ function moveOn(moving, now) {
 function playMoving() {
   clearTimeout(movingTimer);
   movingTimer = null;
-  const now = Date.now();
+  const now = steady();
   const moved = new Map(); // a moving picture -> did it change (two dials may show the same file)
   let next = Infinity;
   for (const [context, control] of controls) {
@@ -1067,7 +1074,8 @@ function playMoving() {
     if (moved.get(moving)) renderDial(context);
     next = Math.min(next, moving.until);
   }
-  if (next < Infinity) movingTimer = setTimeout(playMoving, Math.max(1, next - Date.now()));
+  clearTimeout(movingTimer);
+  if (next < Infinity) movingTimer = setTimeout(playMoving, Math.max(1, next - steady()));
 }
 
 /** One file is read at a time: the next waits for this. */
