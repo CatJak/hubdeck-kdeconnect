@@ -13,11 +13,14 @@ const PYTHON = "python3";
 const READY_WITHIN = 5_000;
 /** After it failed, turns within this long say so without starting it again (ms). */
 const RETRY_AFTER = 10_000;
+/** A turn that had to wait longer than this for the helper is dropped: all of them at once would be a leap (ms). */
+const TURN_WAITS = 1_500;
 
 let helper = null; // { child, ready: Promise }
 let failed = null; // { at, reason }
 
 function start() {
+  const began = Date.now();
   const child = spawn(PYTHON, ["-I", path.join(__dirname, "scroll.py")], { stdio: ["pipe", "pipe", "pipe"] });
   let said = "";
   child.stderr.on("data", (b) => (said = (said + b).slice(-400)));
@@ -31,10 +34,15 @@ function start() {
       clearTimeout(timer);
       reject(new Error(e.code === "ENOENT" ? "python3 is not installed" : e.message));
     });
-    child.on("exit", (code) => {
+    child.on("exit", (code, signal) => {
       clearTimeout(timer);
-      if (helper?.child === child) helper = null;
-      reject(new Error(said.trim() || `scroll.py ended (${code})`));
+      const reason = said.trim() || `scroll.py ended (${code ?? signal})`;
+      if (helper?.child === child) {
+        helper = null;
+        // it ended by itself and so soon: the next one would too, and there is one at every turn
+        if (Date.now() - began < RETRY_AFTER) failed = { at: Date.now(), reason };
+      }
+      reject(new Error(reason));
     });
   });
   ready.catch(() => {});
@@ -50,6 +58,7 @@ async function scroll(clicks, horizontal) {
   if (failed && Date.now() - failed.at < RETRY_AFTER) throw new Error(failed.reason);
   helper ??= start();
   const { child, ready } = helper;
+  const turned = Date.now();
   try {
     await ready;
   } catch (e) {
@@ -59,6 +68,7 @@ async function scroll(clicks, horizontal) {
     throw e;
   }
   failed = null;
+  if (Date.now() - turned > TURN_WAITS) return;
   child.stdin.write(`${horizontal ? "h" : "v"} ${Math.round(clicks)}\n`);
 }
 
