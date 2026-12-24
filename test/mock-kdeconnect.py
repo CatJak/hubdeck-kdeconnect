@@ -24,11 +24,19 @@ Reads commands on stdin to fake phone events:
   mediaover                          the player on the phone is closed
   volumeis <0-100>                   the media volume was changed on the phone itself
   lost <0|1>                         the phone drops out of reach or is back, and nothing says so
+  hushed <id> <app> <title>          a notification marked silent, as its later changes then are
+  chat <id> <app> <title>|<html>     a chat, whose text is HTML; "\\n" in it is a line break
+  caller <words>                     a call as KDE Connect tells it when the phone gives no number:
+                                     the same words for the number and the name
+  closepopup <number>                the daemon closes a desktop popup that is not a call's
+  laptopcall <command> <name>        ring, missed, answered, talking or ended, for the laptop
+  portal <0|1>                       popups go through the portal, as from inside a Flatpak
 A title may carry the text after a "|": notify n1 Messages Mum|Dinner on Sunday?
 Also plays a computer media player (org.mpris.MediaPlayer2.mock) and the phone's media volume.
 activeNotifications answers in no useful order, as the real one does (the keys of a QHash).
-Like the real daemon, "ring" sends callReceived("callReceived", ...) and "answered" closes the
-call's desktop notification (a CloseNotification call), which is all the daemon does then.
+Like the real daemon, "ring" sends callReceived("callReceived", ...) and puts a popup on the
+desktop (a Notify call), and "answered" closes that popup (a CloseNotification call), which is all
+the daemon does then. "missed" has a popup too, or uses the call's when that is still open.
 Logs each method the plugin calls to stdout as "CALL <member> <args>", and each time a
 notification is read as "CALL read <id>".
 Needs: pip install dbus-next
@@ -37,7 +45,7 @@ import asyncio
 import hashlib
 import sys
 
-from dbus_next import Message
+from dbus_next import Message, Variant
 from dbus_next.aio import MessageBus
 from dbus_next.service import ServiceInterface, dbus_property, method, signal, PropertyAccess
 
@@ -165,11 +173,11 @@ class Notifications(ServiceInterface):
 
 
 class Note(ServiceInterface):
-    def __init__(self, nid, app, title, dismissable=True, silent=False):
+    def __init__(self, nid, app, title, dismissable=True, silent=False, chat=False):
         super().__init__("org.kde.kdeconnect.device.notifications.notification")
         title, _, text = title.partition("|")
         self.nid, self._app, self._title, self._text, self._dismissable = nid, app, title, text or "body", dismissable
-        self._silent = silent
+        self._silent, self._chat = silent, chat
 
     def say(self, title):
         self._title, _, text = title.partition("|")
@@ -196,6 +204,10 @@ class Note(ServiceInterface):
     def silent(self) -> "b":
         return self._silent
 
+    @dbus_property(access=PropertyAccess.READ)
+    def isConversation(self) -> "b":
+        return self._chat
+
     @signal()
     def ready(self):
         pass
@@ -215,6 +227,29 @@ class NotificationServer(ServiceInterface):
 
     @method()
     def CloseNotification(self, id: "u"):
+        pass
+
+    last = 40
+
+    @method()
+    def Notify(self, app: "s", replaces: "u", icon: "s", title: "s", text: "s", buttons: "as", hints: "a{sv}", timeout: "i") -> "u":
+        if not replaces:
+            self.last += 1
+        return replaces or self.last
+
+
+class Portal(ServiceInterface):
+    """The way popups go from inside a Flatpak; the daemon names them itself."""
+
+    def __init__(self):
+        super().__init__("org.freedesktop.portal.Notification")
+
+    @method()
+    def AddNotification(self, id: "s", notification: "a{sv}"):
+        pass
+
+    @method()
+    def RemoveNotification(self, id: "s"):
         pass
 
 
@@ -301,7 +336,7 @@ class Conversations(ServiceInterface):
         log("sms", text)
 
 
-state = {"reachable": True, "charge": 80, "charging": False, "notes": {}, "network": ["LTE", 3], "phone_volume": 50, "lag": 0, "laptop": False, "smsplugin": True, "gone": [], "media": {"player": "", "playing": False, "title": "", "artist": ""}}
+state = {"reachable": True, "charge": 80, "charging": False, "notes": {}, "network": ["LTE", 3], "phone_volume": 50, "lag": 0, "laptop": False, "smsplugin": True, "gone": [], "portal": False, "media": {"player": "", "playing": False, "title": "", "artist": ""}}
 bus = None
 ifaces = {}
 loop = None
@@ -317,6 +352,36 @@ def remove_note(nid):
         bus.unexport(f"{BASE}/notifications/{nid}")
         del state["notes"][nid]
         ifaces["notes"].notificationRemoved(nid)
+
+
+popups = {}
+
+
+async def show_popup(dev, event, text):
+    """A call's popup as the real daemon shows it: its title is the phone's name, and one that is
+    still open is used again, still under the event it was first shown for."""
+    old = popups.get(dev)
+    event = old[0] if old else event
+    name = "Pixel" if dev == DEV else "Thinkpad"
+    if state["portal"]:
+        popups[dev] = (event, f"3f0c@{len(popups) + 1}")
+        return await to_desktop("AddNotification", "sa{sv}", [popups[dev][1], {"title": Variant("s", name), "body": Variant("s", text)}])
+    hints = {"x-kde-appname": Variant("s", "kdeconnect"), "x-kde-eventId": Variant("s", event)}
+    reply = await to_desktop("Notify", "susssasa{sv}i", ["KDE Connect", old[1] if old else 0, "call-start", name, text, [], hints, 0])
+    popups[dev] = (event, reply.body[0])
+
+
+async def close_popup(dev):
+    if dev in popups:
+        number = popups.pop(dev)[1]
+        await to_desktop(*(("CloseNotification", "u", [number]) if isinstance(number, int) else ("RemoveNotification", "s", [number])))
+
+
+async def to_desktop(member, signature, body):
+    portal = member in ("AddNotification", "RemoveNotification")
+    interface = "org.freedesktop.portal.Notification" if portal else "org.freedesktop.Notifications"
+    path = "/org/freedesktop/portal/desktop" if portal else "/org/freedesktop/Notifications"
+    return await bus.call(Message(destination="org.freedesktop.portal.Desktop" if portal else interface, path=path, interface=interface, member=member, signature=signature, body=body))
 
 
 async def stdin_lines():
@@ -349,6 +414,10 @@ async def main():
     desktop.export("/org/mpris/MediaPlayer2", Player())
     await desktop.request_name("org.mpris.MediaPlayer2.mock")
     await desktop.request_name("org.freedesktop.Notifications")
+    desktop.export("/org/freedesktop/portal/desktop", Portal())
+    await desktop.request_name("org.freedesktop.portal.Desktop")
+    ifaces["laptoptel"] = Telephony()
+    bus.export(f"/modules/kdeconnect/devices/{LAPTOP}/telephony", ifaces["laptoptel"])
     await bus.request_name("org.kde.kdeconnect")
     print("READY", flush=True)
     async for cmd in stdin_lines():
@@ -358,12 +427,12 @@ async def main():
                 ifaces["battery"].refreshed(state["charging"], state["charge"])
             case ["ring", name]:
                 ifaces["tel"].callReceived("callReceived", "+100", name)
+                await show_popup(DEV, "callReceived", f"Incoming call from {name}")
             case ["missed", name]:
                 ifaces["tel"].callReceived("missedCall", "+100", name)
+                await show_popup(DEV, "missedCall", f"Missed call from {name}")
             case ["answered"]:
-                await bus.call(Message(destination="org.freedesktop.Notifications", path="/org/freedesktop/Notifications",
-                                       interface="org.freedesktop.Notifications", member="CloseNotification",
-                                       signature="u", body=[7]))
+                await close_popup(DEV)
             case ["notify" | "sticky" as kind, nid, app, title]:
                 add_note(Note(nid, app, title, dismissable=kind == "notify"))
                 ifaces["notes"].notificationPosted(nid)
@@ -392,6 +461,7 @@ async def main():
                     ifaces["notes"].notificationPosted(str(i))
             case ["talking" | "ended" as event, name]:
                 ifaces["tel"].callReceived({"talking": "talking", "ended": "callEnded"}[event], "+100", name)
+                await close_popup(DEV)
             case ["laptop", there]:
                 state["laptop"] = there == "1"
                 ifaces["daemon"].deviceListChanged()
@@ -428,6 +498,24 @@ async def main():
                 state["phone_volume"] = int(volume)
             case ["lost", gone]:
                 state["reachable"] = gone != "1"
+            case ["hushed" | "chat" as kind, nid, app, title]:
+                add_note(Note(nid, app, title.replace("\\n", "\n"), silent=kind == "hushed", chat=kind == "chat"))
+                ifaces["notes"].notificationPosted(nid)
+            case ["caller", *words]:
+                who = " ".join(words)
+                ifaces["tel"].callReceived("callReceived", who, who)
+                await show_popup(DEV, "callReceived", f"Incoming call from {who}")
+            case ["closepopup", number]:
+                await to_desktop("CloseNotification", "u", [int(number)])
+            case ["laptopcall", event, name]:
+                if event != "answered":
+                    ifaces["laptoptel"].callReceived({"ring": "callReceived", "missed": "missedCall", "talking": "talking", "ended": "callEnded"}[event], "+200", name)
+                if event in ("ring", "missed"):
+                    await show_popup(LAPTOP, "callReceived" if event == "ring" else "missedCall", f"Call from {name}")
+                else:
+                    await close_popup(LAPTOP)
+            case ["portal", inside]:
+                state["portal"] = inside == "1"
         print("OK", *cmd, flush=True)
 
 
