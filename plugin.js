@@ -508,7 +508,7 @@ async function press(context, { action, settings }) {
 function dialled(typed) {
   // what people put between digits: spaces, brackets, dashes, dots, and marks nobody sees that a copied number brings
   const number = typed.replace(/[\s\p{Cf}\p{Pd}()./]/gu, "");
-  // no number has more than 17 digits, 00 included: those are two of them
+  // no number has more than 17 digits, a 00 in front included: more are two numbers
   return /^\+?[\d*#]*\d[\d*#]*$/.test(number) && number.replace(/\D/g, "").length <= 17 ? number : "";
 }
 
@@ -582,7 +582,7 @@ const TURN_WAITS = 1000;
 const addUp = (turns) => turns.splice(0).reduce((sum, [at, ticks]) => (Date.now() - at < TURN_WAITS ? sum + ticks : sum), 0);
 
 /** A turn this soon after the last one goes on from the volume asked for then (ms): the phone takes a moment to change it and to say so. */
-const TURNING_ON = 2500;
+const STILL_TURNING = 2500;
 /** id -> { turns, show, asked, at, busy }: the turns of a phone's media volume, on whichever control. */
 const phoneVolumes = new Map();
 
@@ -608,7 +608,7 @@ async function turnPhoneVolume(id, ticks, show) {
         v.show(null);
         continue;
       }
-      const next = Math.min(100, Math.max(0, (Date.now() - v.at < TURNING_ON ? v.asked : volume) + by));
+      const next = Math.min(100, Math.max(0, (Date.now() - v.at < STILL_TURNING ? v.asked : volume) + by));
       await run("busctl", ["--user", "set-property", SERVICE, path, iface, "volume", "i", String(next)]);
       [v.asked, v.at] = [next, Date.now()];
       v.show(next);
@@ -1826,7 +1826,7 @@ ws.onopen = () => {
   started = true;
 };
 
-/** Dials whose press came as a keyDown and whose keyUp is still to come. */
+/** Dials whose press came as a keyDown and whose keyUp is still to come, also when the dial has left the screen meanwhile. */
 const dialDown = new Set();
 
 /**
