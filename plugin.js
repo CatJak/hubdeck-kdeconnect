@@ -573,7 +573,50 @@ async function loadMedia(id) {
 async function mediaPress(context, id, settings) {
   const action = { next: "Next", previous: "Previous" }[settings?.press] ?? "PlayPause";
   await call(devicePath(id, "mprisremote"), `${IFACE}.mprisremote`, "sendAction", "s", action);
-  setTimeout(() => loadMedia(id).then(renderAll), 400); // in case the phone's answer is slow
+  setTimeout(() => go("phone media", () => loadMedia(id).then(renderAll)), 400); // in case the phone's answer is slow
+}
+
+/** A turn that waited this long for the one before it is dropped (ms): the hand has long gone on. */
+const TURN_WAITS = 1000;
+/** Takes the turns that wait, each [when, ticks], and adds up those that still count. */
+const addUp = (turns) => turns.splice(0).reduce((sum, [at, ticks]) => (Date.now() - at < TURN_WAITS ? sum + ticks : sum), 0);
+
+/** A turn this soon after the last one goes on from the volume asked for then (ms): the phone takes a moment to change it and to say so. */
+const TURNING_ON = 2500;
+/** id -> { turns, show, asked, at, busy }: the turns of a phone's media volume, on whichever control. */
+const phoneVolumes = new Map();
+
+/**
+ * Turns the phone's media volume, one change at a time. `show` is given the volume asked for (0
+ * to 100), or null when nothing plays there: KDE Connect has no volume to set then.
+ */
+async function turnPhoneVolume(id, ticks, show) {
+  if (!phoneVolumes.has(id)) phoneVolumes.set(id, { turns: [], show, asked: 0, at: 0, busy: false });
+  const v = phoneVolumes.get(id);
+  v.turns.push([Date.now(), ticks]);
+  v.show = show;
+  if (v.busy) return;
+  v.busy = true;
+  const path = devicePath(id, "mprisremote");
+  const iface = `${IFACE}.mprisremote`;
+  try {
+    while (v.turns.length) {
+      const by = addUp(v.turns) * 5;
+      if (!by) continue;
+      const { player, volume } = await props(path, iface, "player", "volume");
+      if (!player) {
+        v.show(null);
+        continue;
+      }
+      const next = Math.min(100, Math.max(0, (Date.now() - v.at < TURNING_ON ? v.asked : volume) + by));
+      await run("busctl", ["--user", "set-property", SERVICE, path, iface, "volume", "i", String(next)]);
+      [v.asked, v.at] = [next, Date.now()];
+      v.show(next);
+    }
+  } finally {
+    v.turns.length = 0;
+    v.busy = false;
+  }
 }
 
 async function mediaTurn(context, id, settings, ticks) {
@@ -581,13 +624,12 @@ async function mediaTurn(context, id, settings, ticks) {
     await call(devicePath(id, "mprisremote"), `${IFACE}.mprisremote`, "sendAction", "s", ticks > 0 ? "Next" : "Previous");
     return;
   }
-  const path = devicePath(id, "mprisremote");
-  const iface = `${IFACE}.mprisremote`;
-  const { volume } = await props(path, iface, "volume");
-  const next = Math.min(100, Math.max(0, volume + ticks * 5));
-  await run("busctl", ["--user", "set-property", SERVICE, path, iface, "volume", "i", String(next)]);
-  if (phone(id).media) phone(id).media.volume = next;
-  send({ event: "showFeedback", value: next / 100, caption: "Phone volume" });
+  try {
+    await turnPhoneVolume(id, ticks, (volume) => send({ event: "showFeedback", ...(volume === null ? { caption: "Nothing playing on the phone" } : { value: volume / 100, caption: "Phone volume" }) }));
+  } catch (e) {
+    logOnce(`phone volume: ${e.message}`);
+    send({ event: "showFeedback", caption: "Can't change the phone's volume" });
+  }
 }
 
 // ---------- away mode ----------
@@ -1012,16 +1054,11 @@ async function scrollWindow(context, settings, ticks) {
 
 async function phoneVolume(context, id, ticks) {
   if (!id) return dialOverlay(context, () => draw.notice("No phone connected"));
-  const path = devicePath(id, "mprisremote");
-  const iface = `${IFACE}.mprisremote`;
   try {
-    const { volume } = await props(path, iface, "volume");
-    const next = Math.min(100, Math.max(0, volume + ticks * 5));
-    await run("busctl", ["--user", "set-property", SERVICE, path, iface, "volume", "i", String(next)]);
-    dialOverlay(context, () => draw.value(next / 100, "Phone volume"));
+    await turnPhoneVolume(id, ticks, (volume) => dialOverlay(context, () => (volume === null ? draw.notice("Nothing playing on the phone") : draw.value(volume / 100, "Phone volume"))));
   } catch (e) {
     logOnce(`phone volume: ${e.message}`);
-    dialOverlay(context, () => draw.notice("Nothing playing on the phone"));
+    dialOverlay(context, () => draw.notice("Can't change the phone's volume"));
   }
 }
 
