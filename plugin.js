@@ -85,8 +85,10 @@ const ARMED_FOR = 3_000;
 function run(program, args, timeout = 8000) {
   return new Promise((resolve, reject) => {
     execFile(program, args, { timeout }, (err, stdout, stderr) => {
-      if (err) reject(new Error((stderr || err.message).trim()));
-      else resolve(stdout);
+      if (!err) return resolve(stdout);
+      // never err.message: it has the whole command in it, a text and the number it goes to too
+      const why = err.killed ? `no answer in ${timeout / 1000} s` : err.code === "ENOENT" ? "not installed" : `ended with ${err.code ?? err.signal}`;
+      reject(Object.assign(new Error(stderr.trim() || `${program}: ${why}`), { late: err.killed }));
     });
   });
 }
@@ -330,8 +332,10 @@ const controls = new Map();
 const shown = new Map();
 /** context -> { text, until } a short message on the key */
 const notices = new Map();
-/** context -> time the quick-text key was armed */
+/** context -> the timer that disarms a quick-text key again */
 const armed = new Map();
+/** The quick-text keys whose text is on its way. */
+const sending = new Set();
 let blinkOn = false;
 
 const short = (s, n = 22) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
@@ -375,6 +379,7 @@ function look(context, { action, settings }) {
     case "away":
       return awayLook();
     case "sms":
+      if (sending.has(context)) return { title: "Sending…", state: true };
       if (armed.has(context)) return { title: "Press again\nto send", state: true };
       return { title: null, state: false };
     default:
@@ -465,7 +470,7 @@ async function press(context, { action, settings }) {
         return renderAll();
       }
       case "sms":
-        return sms(context, id, settings);
+        return await sms(context, id, settings);
       case "media":
         return await mediaPress(context, id, settings);
     }
@@ -475,24 +480,62 @@ async function press(context, { action, settings }) {
   }
 }
 
+/**
+ * A phone number as it is dialled, or "" for what is none. Only its digits go to kdeconnect-cli
+ * (with a leading +, and * and #): it takes what stands between spaces for several people.
+ */
+function dialled(typed) {
+  // what people put between digits: spaces, brackets, dashes, dots, and marks nobody sees that a copied number brings
+  const number = typed.replace(/[\s\p{Cf}\p{Pd}()./]/gu, "");
+  // no number has more than 17 digits, 00 included: those are two of them
+  return /^\+?[\d*#]*\d[\d*#]*$/.test(number) && number.replace(/\D/g, "").length <= 17 ? number : "";
+}
+
+/**
+ * Why the phone can't be given a text now, in a key's few words, or "". Asked before, as
+ * kdeconnect-cli ends as if all was well either way. Nothing is said against it when KDE Connect
+ * doesn't answer: the text is tried then.
+ */
+async function noTexts(id) {
+  const [device, plugin] = await Promise.allSettled([props(devicePath(id), IFACE, "isReachable"), call(devicePath(id), IFACE, "hasPlugin", "s", "kdeconnect_sms")]);
+  if (device.value?.isReachable === false) return `${short(phones.get(id) ?? "Phone", 12)}\noffline`;
+  if (plugin.value?.[0] === false) return "SMS is off in\nKDE Connect";
+  return "";
+}
+
+function disarm(context) {
+  clearTimeout(armed.get(context));
+  if (armed.delete(context)) render(context);
+}
+
 async function sms(context, id, settings) {
+  if (sending.has(context)) return; // the press before this one is sending it
   const to = String(settings?.to ?? "").trim();
   const message = String(settings?.message ?? "On my way").trim();
   if (!to || !message) return notice(context, "Set a number\nand text");
-  // a number, not something kdeconnect-cli could read as one of its options
-  if (!/^[+(\d][\d ()+.*#/-]*$/.test(to) || !/\d/.test(to)) return notice(context, "Check the\nnumber");
+  const number = dialled(to);
+  if (!number) return notice(context, "Check the\nnumber");
+  notices.delete(context); // of the text before: what this press did comes first
   if ((settings?.confirm ?? "yes") === "yes" && !armed.has(context)) {
-    armed.set(context, Date.now());
-    render(context);
-    setTimeout(() => {
-      armed.delete(context);
-      render(context);
-    }, ARMED_FOR);
-    return;
+    armed.set(context, setTimeout(() => disarm(context), ARMED_FOR));
+    return render(context);
   }
-  armed.delete(context);
-  await run("kdeconnect-cli", ["--device", id, `--send-sms=${message}`, `--destination=${to}`], 15_000);
-  notice(context, "Text sent");
+  sending.add(context);
+  disarm(context);
+  render(context);
+  let said = "";
+  try {
+    said = await noTexts(id);
+    if (!said) await run("kdeconnect-cli", ["--device", id, `--send-sms=${message}`, `--destination=${number}`], 15_000);
+  } catch (e) {
+    if (!e.late) throw e;
+    log(`sms: ${e.message}`);
+    said = "Not sure it\nwas sent";
+  } finally {
+    sending.delete(context);
+  }
+  // the phone never says whether the text went out from there
+  notice(context, said || "Sent to\nphone");
 }
 
 // ---------- phone media ----------
@@ -1719,6 +1762,7 @@ ws.onmessage = ({ data }) => {
         away.settings = m.settings ?? {}; // its settings changed while on
         saveAway();
       }
+      disarm(m.context); // another text may be on this key now
       shown.delete(m.context);
       dialShown.delete(m.context);
       if (m.action === "dial") {
@@ -1729,6 +1773,7 @@ ws.onmessage = ({ data }) => {
       break;
     case "willDisappear":
       controls.delete(m.context);
+      disarm(m.context);
       dialDown.delete(m.context);
       shown.delete(m.context);
       dialShown.delete(m.context);
