@@ -21,6 +21,9 @@ Reads commands on stdin to fake phone events:
   storm <times>                      deviceListChanged that many times at once
   mediaburst <times>                 the media's propertiesChanged that many times at once
   signal <type> <strength>           media <playing 0|1> <title>|<artist>
+  mediaover                          the player on the phone is closed
+  volumeis <0-100>                   the media volume was changed on the phone itself
+  lost <0|1>                         the phone drops out of reach or is back, and nothing says so
 A title may carry the text after a "|": notify n1 Messages Mum|Dinner on Sunday?
 Also plays a computer media player (org.mpris.MediaPlayer2.mock) and the phone's media volume.
 activeNotifications answers in no useful order, as the real one does (the keys of a QHash).
@@ -418,6 +421,13 @@ async def main():
                 state["reachable"] = r == "1"
                 ifaces["device"].reachableChanged(state["reachable"])
                 ifaces["daemon"].deviceListChanged()
+            case ["mediaover"]:
+                state["media"] = {"player": "", "playing": False, "title": "", "artist": ""}
+                ifaces["media"].propertiesChanged()
+            case ["volumeis", volume]:
+                state["phone_volume"] = int(volume)
+            case ["lost", gone]:
+                state["reachable"] = gone != "1"
         print("OK", *cmd, flush=True)
 
 
