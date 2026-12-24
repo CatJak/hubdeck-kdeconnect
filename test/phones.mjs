@@ -241,4 +241,120 @@ test("without busctl the log says so once, and it is found once it is there", { 
   await b.title("keys.1", "80%", 6000);
 });
 
+// ---- away mode ----
+
+/** Shows a profile on the deck: what getState says from then on, and its Away key, always in the same place. */
+function show(b, id, settings, home = id) {
+  b.active = { active: id, home, profiles: [{ id: "p-main", name: "Main" }, { id: "p-away", name: "Away" }, { id: "p-app", name: "An app's" }] };
+  b.gone("keys.9");
+  if (settings) b.put("keys.9", "away", settings);
+}
+const awayOn = async (b, settings) => {
+  b.put("keys.1", "battery");
+  await b.title("keys.1", "80%");
+  show(b, "p-main", settings);
+  await b.title("keys.9", "Away mode\noff");
+  b.press("keys.9");
+  await b.title("keys.9", "Away mode\non");
+  await sleep(200); // the plugin asks where the key is
+};
+const switches = (b, want, ms) => until(() => b.switched.join() === want, () => `the switches ${want}; there were ${b.switched.join()}`, ms);
+const locked = (b) => b.read("loginctl.log").includes("lock-session");
+/** What away.json holds, or {} while it is not there. */
+const remembered = (b) => JSON.parse(b.read("away.json") || "{}");
+
+test("away mode follows the key that turned it on, not a blank one on the away profile", {}, async (b) => {
+  await awayOn(b, { profile: "Away", delay: 1 });
+  b.phone("leave");
+  await switches(b, "Away");
+  show(b, "p-away", {}); // the same place on that profile has an Away key with nothing filled in
+  b.put("keys.3", "away", {}); // and there is another one
+  await sleep(300);
+  b.phone("return");
+  await switches(b, "Away,p-main");
+  await b.title("keys.9", "Away mode\non");
+  // its own key's settings still count when they are changed
+  show(b, "p-main", { profile: "Away", delay: 1 });
+  b.put("keys.9", "away", { profile: "Elsewhere", delay: 1 });
+  await until(() => remembered(b).settings?.profile === "Elsewhere", "the new settings to be remembered");
+  b.phone("leave");
+  await switches(b, "Away,p-main,Elsewhere");
+});
+
+const older = mkdtempSync(join(scratch, "older-"));
+writeFileSync(join(older, "away.json"), JSON.stringify({ on: true, settings: { profile: "Away", delay: 1 }, phoneId: "phone1", gone: false, before: null }));
+test("away mode turned on with an older version finds its key again", { state: older }, async (b) => {
+  show(b, "p-main", { profile: "Away", delay: 1 });
+  await until(() => remembered(b).key?.profile === "p-main", "the key to be noted");
+  b.put("keys.9", "away", { profile: "Elsewhere", delay: 1 });
+  await until(() => remembered(b).settings.profile === "Elsewhere", "the new settings to be remembered");
+});
+
+test("away mode goes back to the profile the user had picked, not to an app's", {}, async (b) => {
+  await awayOn(b, { profile: "Away", delay: 1 });
+  show(b, "p-app", null, "p-main");
+  b.phone("leave");
+  await switches(b, "Away");
+  b.phone("return");
+  await switches(b, "Away,p-main");
+});
+
+test("KDE Connect stopping while the phone is out of reach is not taken for its leaving", {}, async (b) => {
+  await awayOn(b, { delay: 1 });
+  b.phone("leave");
+  await until(() => b.phoneSaid.includes("OK leave"), "the phone to leave");
+  await sleep(300);
+  await b.stopDaemon();
+  await sleep(1500);
+  assert.equal(b.titles["keys.9"], "Away mode\non");
+  assert.ok(!locked(b));
+  await b.startDaemon();
+  await sleep(1500);
+  assert.equal(b.titles["keys.9"], "Away mode\non");
+  assert.ok(!locked(b));
+});
+
+test("away mode returns also when the phone came back while HubDeck was closed", {}, async (b) => {
+  await awayOn(b, { profile: "Away", delay: 1 });
+  b.phone("leave");
+  await switches(b, "Away");
+  await until(() => remembered(b).before, "the way back to be remembered");
+  b.plugin.kill("SIGKILL");
+  await until(() => b.exits.length, "the plugin's end");
+  await b.startPlugin(); // the phone is still away
+  await sleep(1500);
+  await switches(b, "Away");
+  b.plugin.kill("SIGKILL");
+  await until(() => b.exits.length > 1, "the plugin's end");
+  b.phone("return");
+  await until(() => b.phoneSaid.includes("OK return"), "the phone to be back");
+  await b.startPlugin();
+  await switches(b, "Away,p-main");
+  await until(() => remembered(b).gone === false, "the return to be remembered");
+});
+
+test("the screen is locked at once, and the way back known, when HubDeck does not say where it is", {}, async (b) => {
+  await awayOn(b, { profile: "Away", delay: 1 });
+  b.active = null;
+  b.phone("leave");
+  await b.title("keys.9", "Away");
+  await until(() => locked(b), "the lock", 1000);
+  await switches(b, "Away");
+  b.phone("return");
+  await switches(b, "Away,p-main");
+});
+
+test("a phone back before HubDeck has said where it is leaves the deck as it is", {}, async (b) => {
+  await awayOn(b, { profile: "Away", delay: 1 });
+  b.active = null;
+  const from = b.sent.length;
+  b.phone("leave");
+  await until(() => b.sent.slice(from).some((m) => m.event === "getState"), "the question where HubDeck is");
+  b.phone("return");
+  await sleep(2600);
+  assert.equal(b.titles["keys.9"], "Away mode\non");
+  assert.deepEqual(b.switched, []);
+  assert.equal(remembered(b).gone, false);
+});
+
 await run();

@@ -12,6 +12,7 @@ const { readFile, stat } = require("node:fs/promises");
 const { homedir } = require("node:os");
 const path = require("node:path");
 const { fileURLToPath } = require("node:url");
+const { isDeepStrictEqual } = require("node:util");
 const { Worker } = require("node:worker_threads");
 const draw = require("./dial.js");
 const pictures = require("./picture.js");
@@ -776,7 +777,8 @@ async function mediaTurn(context, id, settings, ticks) {
 // while its key is on another page or profile, and after a restart.
 
 const AWAY_FILE = path.join(STATE_DIR, "away.json");
-let away = { on: false, settings: {}, phoneId: null, gone: false, before: null };
+/** `key`: the one that turned it on, { context, profile }: other profiles may have an Away key in the same place. */
+let away = { on: false, settings: {}, key: null, phoneId: null, gone: false, before: null };
 try {
   away = { ...away, ...JSON.parse(readFileSync(AWAY_FILE, "utf8")) };
 } catch {
@@ -809,6 +811,8 @@ function awayPress(context, settings) {
       away.on = false;
       return notice(context, "No phone\nconnected");
     }
+    away.key = { context, profile: null };
+    awayKeyIn(away.key);
   } else {
     clearTimeout(awayTimer);
     awayTimer = null;
@@ -818,47 +822,90 @@ function awayPress(context, settings) {
   renderAll();
 }
 
-/** Called whenever the connected phones change. */
+/** Finds out in which profile the key is that turned away mode on. */
+async function awayKeyIn(key) {
+  const profile = (await hubdeckState())?.active;
+  if (!profile || away.key !== key) return;
+  key.profile = profile;
+  saveAway();
+}
+
+/**
+ * An Away key came on screen while away mode is on, or its settings were changed: they count when
+ * it is the key that turned it on. HubDeck tells only its place, so the profile is asked for: the
+ * away profile may have a key there too, with other settings or none.
+ */
+async function awayKeySeen(context, settings) {
+  const same = isDeepStrictEqual(settings, away.settings);
+  if (same && !away.key?.profile && (away.key?.context ?? context) === context) {
+    // which key it was is not known yet (an older version did not note it, or HubDeck did not answer): this one
+    away.key = { context, profile: null };
+    return awayKeyIn(away.key);
+  }
+  if (same || away.key?.context !== context) return;
+  const key = away.key;
+  const profile = (await hubdeckState())?.active;
+  if (!away.on || away.key !== key || key.profile !== profile || controls.get(context)?.settings !== settings) return;
+  away.settings = settings;
+  saveAway();
+}
+
+/** Called whenever the connected phones were looked up. */
 function awayCheck() {
-  if (!away.on || !daemonUp || !away.phoneId) return;
+  if (!away.on || !away.phoneId) return;
+  if (!daemonUp) {
+    // not known where the phone is: its time starts again once KDE Connect answers
+    clearTimeout(awayTimer);
+    awayTimer = null;
+    return;
+  }
   const here = phones.has(away.phoneId);
   if (here) {
     clearTimeout(awayTimer);
     awayTimer = null;
     if (away.gone) comeBack();
   } else if (!away.gone && !awayTimer) {
-    const delay = Math.max(1, Number(away.settings?.delay ?? 30)) * 1000;
+    const delay = Math.max(1, Number(away.settings?.delay) || 30) * 1000;
     awayTimer = setTimeout(goAway, delay);
   }
 }
 
 let stateWaiters = [];
+/** HubDeck's state, or null when it does not answer. */
 function hubdeckState() {
   return new Promise((resolve) => {
     stateWaiters.push(resolve);
     send({ event: "getState" });
-    setTimeout(() => resolve(null), 2000);
+    setTimeout(() => {
+      stateWaiters = stateWaiters.filter((waiter) => waiter !== resolve);
+      resolve(null);
+    }, 2000);
   });
 }
 
 async function goAway() {
   awayTimer = null;
-  if (!away.on || phones.has(away.phoneId)) return;
+  if (!away.on || !daemonUp || phones.has(away.phoneId)) return;
   away.gone = true;
-  const profile = String(away.settings?.profile ?? "").trim();
-  if (profile) {
-    away.before = (await hubdeckState())?.active ?? null;
-    send({ event: "switchProfile", profile });
-  }
+  away.before = null;
   saveAway();
   renderAll();
   log("away: the phone left");
+  // the lock first: it does not wait for HubDeck
   if ((away.settings?.lock ?? "yes") === "yes") run("loginctl", ["lock-session"]).catch((e) => log(`away: cannot lock the screen: ${e.message}`));
+  const profile = String(away.settings?.profile ?? "").trim();
+  if (!profile) return;
+  const state = await hubdeckState();
+  if (!away.gone) return; // the phone is back already
+  // `home` is the profile its user picked; `active` may be an app's own, there only while the app is in front
+  away.before = state?.home ?? state?.active ?? away.key?.profile ?? null;
+  saveAway();
+  send({ event: "switchProfile", profile });
 }
 
 function comeBack() {
   away.gone = false;
-  if (String(away.settings?.profile ?? "").trim() && (away.settings?.back ?? "yes") === "yes" && away.before) send({ event: "switchProfile", profile: away.before });
+  if ((away.settings?.back ?? "yes") === "yes" && away.before) send({ event: "switchProfile", profile: away.before });
   away.before = null;
   saveAway();
   renderAll();
@@ -2024,10 +2071,7 @@ ws.onmessage = ({ data }) => {
   switch (m?.event) {
     case "willAppear":
       controls.set(m.context, { action: m.action, settings: m.settings ?? {} });
-      if (m.action === "away" && away.on) {
-        away.settings = m.settings ?? {}; // its settings changed while on
-        saveAway();
-      }
+      if (m.action === "away" && away.on) awayKeySeen(m.context, controls.get(m.context).settings);
       // another action, or another text, may be on this key now
       notices.delete(m.context);
       disarm(m.context);

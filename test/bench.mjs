@@ -28,7 +28,7 @@ export async function until(check, what, ms = 5000) {
  * ({ name: shell script }) found before those in test/bin; `state`: a folder whose remembered
  * files it starts with; `daemon: false`: KDE Connect is not running; `before(b)`: called when the
  * daemon is up and the plugin not yet, to put things on the phone; `hubdeck(message, b)`: hears
- * each message the plugin sends.
+ * each message the plugin sends. b.active is what getState is answered with; null: no answer.
  */
 export async function bench({ env = {}, bin = {}, state, daemon = true, before, hubdeck } = {}) {
   const b = { dir: state ?? mkdtempSync(join(tmpdir(), "kdc-")), titles: {}, states: {}, images: {}, sent: [], logs: [], switched: [], feedback: [], opened: [], errors: "", exits: [], phoneSaid: "", active: { active: "p-main", home: "p-main", profiles: [{ id: "p-main", name: "Main" }] } };
@@ -66,7 +66,7 @@ export async function bench({ env = {}, bin = {}, state, daemon = true, before, 
       if (m.event === "setState") b.states[m.context] = m.state;
       if (m.event === "setImage") b.images[m.context] = m.image === null ? null : Buffer.from(m.image.split(",")[1], "base64").toString();
       if (m.event === "log") b.logs.push(m.message);
-      if (m.event === "getState") ws.send(JSON.stringify({ event: "state", state: b.active }));
+      if (m.event === "getState" && b.active) ws.send(JSON.stringify({ event: "state", state: b.active }));
       if (m.event === "switchProfile") b.switched.push(m.profile);
       if (m.event === "showFeedback") b.feedback.push(m);
       if (m.event === "openUrl") b.opened.push(m.url);
